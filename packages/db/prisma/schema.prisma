@@ -35,8 +35,100 @@ model User {
   limits                UserLimit?
   usage                 UsageRecord?
   riskProfile           UserRiskProfile?
+  guardPolicy           GuardPolicy?
+  paymentOperations     PaymentOperation[]
+  receiveProfile        ReceiveProfile?
+  paymentRequests       PaymentRequest[]
 
   aiActors AiActor[]
+}
+
+/// Account controls apply before any new provider submission.
+model GuardPolicy {
+  userId               String   @id
+  frozen               Boolean  @default(false)
+  dailyUsdcMicro       BigInt   @default(500000000)
+  dailyEurcMicro       BigInt   @default(500000000)
+  perPaymentMicro      BigInt   @default(100000000)
+  dailyPaymentCount    Int      @default(50)
+  trustedOnly          Boolean  @default(false)
+  /// Array of explicit chain:address pairs. Saving a contact doesn't approve it.
+  trustedRecipients    Json     @default("[]")
+  version              Int      @default(1)
+  updatedAt            DateTime @updatedAt
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A reserved debit remains counted when the provider outcome is unknown.
+model PaymentOperation {
+  id               String   @id @default(cuid())
+  userId           String
+  idempotencyKey   String
+  requestHash     String
+  kind            String
+  asset           String
+  amountMicro     BigInt
+  requestJson     Json
+  status          String   @default("RESERVED")
+  providerRef     String?
+  txHash          String?
+  resultJson      Json?
+  failureCode     String?
+  leaseOwner      String?
+  leaseUntil      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  steps           PaymentStep[]
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt, asset])
+  @@index([status, leaseUntil])
+}
+
+model PaymentStep {
+  id             String   @id @default(cuid())
+  operationId    String
+  position       Int
+  kind           String
+  status         String   @default("QUEUED")
+  providerRef    String?
+  txHash         String?
+  resultJson     Json?
+  updatedAt      DateTime @updatedAt
+  operation      PaymentOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+  @@unique([operationId, position])
+}
+
+model ReceiveProfile {
+  userId          String   @id
+  payId           String   @unique
+  chain           String   @default("Arc_Testnet")
+  asset           String   @default("USDC")
+  version         Int      @default(1)
+  enabled         Boolean  @default(true)
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A request fixes the recipient preference version. It never authorizes a debit.
+model PaymentRequest {
+  id              String   @id @default(cuid())
+  userId          String
+  tokenHash       String   @unique
+  profileVersion  Int
+  chain           String
+  asset           String
+  amountMicro     BigInt
+  status          String   @default("OPEN")
+  payerId         String?
+  operationId     String?  @unique
+  providerRef     String?
+  txHash          String?
+  paidAt          DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  user            User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  @@index([userId, status, expiresAt])
 }
 
 model Identity {
@@ -208,6 +300,7 @@ model SwapAndSendOperation {
 }
 
 model BridgeOperation {
+  quoteToken String?
   id                  String   @id @default(cuid())
   userId              String
   idempotencyKey      String   @unique

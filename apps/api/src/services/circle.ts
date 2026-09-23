@@ -16,6 +16,7 @@ const circleDeveloperWallets = createRequire(import.meta.url)(
 const { initiateDeveloperControlledWalletsClient } = circleDeveloperWallets;
 
 const CIRCLE_SCA_DESTINATION_BLOCKCHAINS = {
+  Arc_Testnet: "ARC-TESTNET",
   Arbitrum_Sepolia: "ARB-SEPOLIA",
   Avalanche_Fuji: "AVAX-FUJI",
   Base_Sepolia: "BASE-SEPOLIA",
@@ -91,6 +92,9 @@ export async function ensureCircleScaDestination(params: {
     params.destinationChain,
   );
   if (!blockchain) throw new Error("CIRCLE_SCA_DESTINATION_UNAVAILABLE");
+  if (params.destinationChain === "Arc_Testnet") {
+    return { walletId: params.vendorWalletId, address: params.scaAddress, blockchain };
+  }
 
   const response = await getCircleClient().deriveWallet({
     id: params.vendorWalletId,

@@ -2,7 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
+import { formatUnits } from "viem";
 import { parseUserIntent } from "@/lib/agent/intent-parser";
+import { selectPaymentInstruction, type PendingPaymentInstructions } from "@/lib/agent/payment-instructions";
+import { emailAddressQuestion } from "@/lib/agent/send-language";
+import { completePaymentClarification, paymentClarification, isPaymentCancellation } from "@/lib/agent/payment-language";
+import { parsePaymentControlsIntent } from "@/lib/agent/payment-controls-language";
+import { externalRecipientSaveCandidate } from "@/lib/agent/recipient-save";
+import {
+  formatDamianWalletSummary,
+  isDamianBalanceQuestion,
+  type DamianAccountBalance,
+  type DamianChainBalances,
+} from "@/lib/agent/balance-summary";
 import {
   isPendingBridgeRecipientAnswer,
   isTransactionRetryRequest,
@@ -123,10 +135,13 @@ export function useAgentChat(greeting?: string) {
     useState<PendingRecipientSave | null>(null);
   const lockedRef = useRef<TransactionPreview | null>(null);
   const pendingDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
+  const pendingInstructionRef = useRef<{ text: string; token: string | null; epoch: number } | null>(null);
+  const paymentInstructionsRef = useRef<(PendingPaymentInstructions & { token: string | null; epoch: number }) | null>(null);
   const lastFailedDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
   const lastTerminalWasFailureRef = useRef(false);
   const intentEpochRef = useRef(0);
   const conversationIdRef = useRef<string | null>(null);
+  const conversationEpochRef = useRef(0);
   const conversationCreatePromiseRef = useRef<Promise<string> | null>(null);
   const executionDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const responseLengthRef = useRef<DamianResponseLength>("standard");
@@ -137,6 +152,8 @@ export function useAgentChat(greeting?: string) {
   const approvalDecisionsRef = useRef(new Set<string>());
 
   const resetSession = useCallback(() => {
+    paymentInstructionsRef.current = null;
+    conversationEpochRef.current += 1;
     pendingDraftRef.current = null;
     lastFailedDraftRef.current = null;
     lastTerminalWasFailureRef.current = false;
@@ -180,6 +197,8 @@ export function useAgentChat(greeting?: string) {
   useEffect(() => {
     const onDisconnect = () => resetSession();
     const onRestore = (e: Event) => {
+      // Reauthentication must not discard an existing conversation in this session.
+      if (conversationIdRef.current || greetedRef.current) return;
       pendingDraftRef.current = null;
       lastFailedDraftRef.current = null;
       lastTerminalWasFailureRef.current = false;
@@ -218,7 +237,7 @@ export function useAgentChat(greeting?: string) {
   useEffect(() => {
     if (!greeting || greetedRef.current) return;
     greetedRef.current = true;
-    setMessages([msg("assistant", greeting)]);
+    setMessages((current) => current.some((message) => message.role === "user") ? current : [msg("assistant", greeting)]);
   }, [greeting]);
 
   const refreshMemoryPreferences = useCallback(async () => {
@@ -256,26 +275,33 @@ export function useAgentChat(greeting?: string) {
 
   const ensureConversation = useCallback(async () => {
     if (conversationIdRef.current) return conversationIdRef.current;
-    if (!getApiToken()) return null;
+    const token = getApiToken();
+    const epoch = conversationEpochRef.current;
+    if (!token) return null;
     if (!conversationCreatePromiseRef.current) {
-      conversationCreatePromiseRef.current = apiFetch<{ conversationId: string }>(
+      const creation = apiFetch<{ conversationId: string }>(
         "/v1/ai/conversations",
         { method: "POST", body: JSON.stringify({}) },
       )
         .then((result) => {
+          if (getApiToken() !== token || conversationEpochRef.current !== epoch) throw new Error("Conversation changed while opening the chat.");
           conversationIdRef.current = result.conversationId;
           setConversationId(result.conversationId);
           return result.conversationId;
         })
         .finally(() => {
-          conversationCreatePromiseRef.current = null;
+          if (conversationCreatePromiseRef.current === creation) conversationCreatePromiseRef.current = null;
         });
+      conversationCreatePromiseRef.current = creation;
     }
     return conversationCreatePromiseRef.current;
   }, []);
 
   const loadConversation = useCallback(async (id: string) => {
     if (executionsInFlight > 0) return;
+    paymentInstructionsRef.current = null;
+    const epoch = ++conversationEpochRef.current;
+    const token = getApiToken();
     pendingDraftRef.current = null;
     intentEpochRef.current += 1;
     const response = await apiFetch<{
@@ -287,11 +313,13 @@ export function useAgentChat(greeting?: string) {
         createdAt: string;
       }>;
     }>(`/v1/ai/conversations/${id}/messages`);
+    if (conversationEpochRef.current !== epoch || getApiToken() !== token) return;
     if (response.conversation.status === "ARCHIVED") {
       await apiFetch(`/v1/ai/conversations/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ status: "ACTIVE" }),
       });
+      if (conversationEpochRef.current !== epoch || getApiToken() !== token) return;
       setConversations((current) =>
         current.map((item) =>
           item.id === id ? { ...item, status: "ACTIVE" as const } : item,
@@ -320,6 +348,8 @@ export function useAgentChat(greeting?: string) {
 
   const startNewConversation = useCallback(async () => {
     if (executionsInFlight > 0) return;
+    paymentInstructionsRef.current = null;
+    conversationEpochRef.current += 1;
     pendingDraftRef.current = null;
     lastFailedDraftRef.current = null;
     lastTerminalWasFailureRef.current = false;
@@ -359,6 +389,7 @@ export function useAgentChat(greeting?: string) {
       return;
     }
     if (initializedSessionTokenRef.current === token) return;
+    if (initializedSessionTokenRef.current) resetSession();
     initializedSessionTokenRef.current = token;
     (async () => {
       try {
@@ -373,15 +404,6 @@ export function useAgentChat(greeting?: string) {
         setTransactionHistoryEnabled(session.transactionHistoryEnabled);
         setSavedRecipientsEnabled(session.savedRecipientsEnabled);
         setConversations(session.conversations);
-        setConversationId(null);
-        conversationIdRef.current = null;
-        conversationCreatePromiseRef.current = null;
-        setMessages([msg("assistant", greeting ?? `I'm ${AGENT_NAME}. Who would you like to pay?`)]);
-        setPreview(null);
-        lockedRef.current = null;
-        setTxCards([]);
-        txCardsRef.current = [];
-        setPhase("idle");
       } catch {
         initializedSessionTokenRef.current = null;
         setMemoryEnabled(false);
@@ -389,7 +411,7 @@ export function useAgentChat(greeting?: string) {
         setSavedRecipientsEnabled(false);
       }
     })();
-  }, [greeting, sessionVersion]);
+  }, [greeting, sessionVersion, resetSession]);
 
   useEffect(() => {
     const refresh = () => {
@@ -407,11 +429,13 @@ export function useAgentChat(greeting?: string) {
       const token = getApiToken();
       if (!token) return undefined;
       try {
+        const targetConversation = conversationIdRef.current ?? (await ensureConversation());
+        if (!targetConversation || getApiToken() !== token) return undefined;
         const persistedContent = redactDamianContentForPersistence(content);
         const res = await apiFetch<{ messageId: string }>("/v1/ai/messages", {
           method: "POST",
           body: JSON.stringify({
-          conversationId: conversationIdRef.current ?? (await ensureConversation()),
+            conversationId: targetConversation,
             role,
             content: persistedContent,
             contentSummary: persistedContent.slice(0, 280),
@@ -569,6 +593,13 @@ export function useAgentChat(greeting?: string) {
     if (!trimmed) return;
     const requestEpoch = ++intentEpochRef.current;
     const sessionToken = getApiToken();
+    const instructionList = paymentInstructionsRef.current;
+    const instructionSelection = selectPaymentInstruction(trimmed,
+      instructionList?.token === sessionToken && instructionList.epoch === conversationEpochRef.current ? instructionList : null);
+    const pendingInstruction = pendingInstructionRef.current;
+    const completedInstruction = completePaymentClarification(trimmed,
+      pendingInstruction?.token === sessionToken && pendingInstruction.epoch === conversationEpochRef.current ? pendingInstruction.text : null);
+    pendingInstructionRef.current = null;
     const requestIsCurrent = () => intentEpochRef.current === requestEpoch && getApiToken() === sessionToken;
     const responseLength = inferDamianResponseLength(trimmed);
     responseLengthRef.current = responseLength;
@@ -600,8 +631,51 @@ export function useAgentChat(greeting?: string) {
     await new Promise((r) => setTimeout(r, 400));
     if (!requestIsCurrent()) return;
 
+    if (instructionSelection && "message" in instructionSelection) {
+      const response = msg("assistant", instructionSelection.message);
+      setMessages((current) => [...current, response]);
+      void persistMessage("assistant", response.content, response.id);
+      setPhase("idle");
+      return;
+    }
+
+    const controlsIntent = parsePaymentControlsIntent(trimmed);
+    if (controlsIntent) {
+      let content: string;
+      try {
+        if (!sessionToken) throw new Error("Sign in to use Coretta Guard and Smart Arrival.");
+        const options = { auth: false, headers: { Authorization: `Bearer ${sessionToken}` } };
+        if (controlsIntent.kind === "guard") {
+          const policy = await apiFetch<{ frozen: boolean; dailyUsdcMicro: string; dailyEurcMicro: string; perPaymentMicro: string; dailyPaymentCount: number; trustedOnly: boolean }>("/v1/guard", options);
+          content = `Coretta Guard\nPayments: ${policy.frozen ? "paused" : "enabled"}\nPer-payment limit: ${formatUnits(BigInt(policy.perPaymentMicro), 6)} tokens\nDaily USDC limit: ${formatUnits(BigInt(policy.dailyUsdcMicro), 6)}\nDaily EURC limit: ${formatUnits(BigInt(policy.dailyEurcMicro), 6)}\nPayments per day: ${policy.dailyPaymentCount}\nRecipients: ${policy.trustedOnly ? "your wallets and approved destinations only" : "subject to recipient safety checks"}\n\nThese are saved limits, not remaining allowances. Open Settings > Payments > Coretta Guard to change them. No settings were changed.`;
+        } else if (controlsIntent.kind === "create-request") {
+          const receive = await apiFetch<{ profile: { enabled: boolean; asset: string } | null }>("/v1/receive/profile", options);
+          if (!receive.profile?.enabled || receive.profile.asset !== controlsIntent.asset) throw new Error(`Save an enabled Smart Arrival profile for ${controlsIntent.asset} in Settings > Payments first.`);
+          if (!requestIsCurrent()) return;
+          const created = await apiFetch<{ token: string }>("/v1/payment-requests", { ...options, method: "POST", body: JSON.stringify({ amount: controlsIntent.amount, asset: controlsIntent.asset }) });
+          content = `Your request is for the recipient to receive exactly ${controlsIntent.amount} ${controlsIntent.asset}. Share this link with the intended sender: ${window.location.origin}/app#request=${created.token}\n\nIt expires after 24 hours. The sender separately reviews any preparation, fees, and the final payment. Creating a request doesn't move funds.`;
+        } else {
+          content = "Open Smart Arrival to review this request. Any preparation and the exact final payment need separate confirmations. Nothing has been paid.";
+          if (requestIsCurrent()) window.location.hash = `request=${controlsIntent.token}`;
+        }
+      } catch (error) { content = error instanceof Error ? error.message : "I couldn't verify those payment settings. No successful action has been confirmed."; }
+      if (!requestIsCurrent()) return;
+      const reply = msg("assistant", content);
+      setMessages((current) => [...current, reply]); void persistMessage("assistant", content, reply.id); setPhase("idle");
+      return;
+    }
+
     const affirmative = /^(?:yes|yeah|yep|sure|okay|ok|confirm|save it)[.!]?$/i.test(trimmed);
     const negative = /^(?:no|nope|cancel|never mind|don't save it)[.!]?$/i.test(trimmed);
+    if (!pendingRecipientSave && isPaymentCancellation(trimmed)) {
+      paymentInstructionsRef.current = null;
+      pendingDraftRef.current = null; pendingInstructionRef.current = null; lastFailedDraftRef.current = null;
+      const content = executionsInFlight > 0
+        ? "I've cleared the unfinished draft. Already submitted payments keep processing and can't be reversed here. Check Activity for their status."
+        : "I've cleared the unfinished draft. Nothing else will be prepared from it. This doesn't reverse any previously submitted payment.";
+      const reply = msg("assistant", content);
+      setMessages((current) => [...current, reply]); void persistMessage("assistant", content, reply.id); setPhase("idle"); return;
+    }
 
     if (pendingRecipientSave) {
       if (negative) {
@@ -727,6 +801,30 @@ export function useAgentChat(greeting?: string) {
       return;
     }
 
+    const emailQuestions = emailAddressQuestion(trimmed);
+    if (emailQuestions) {
+      const lines: string[] = [];
+      if (emailQuestions.length > 20) lines.push("Look up at most 20 email recipients at a time.");
+      else for (const email of emailQuestions) {
+        try {
+          const result = await apiFetch<{ status: string; address?: string; message?: string }>("/v1/recipients/email/lookup", {
+            method: "POST", body: JSON.stringify({ email }),
+          });
+          lines.push(result.status === "ready" && result.address
+            ? `${email}: ${result.address}\nVerified Coretta email association and active smart wallet. Confirm the receiving network before sending.`
+            : `${email}: ${result.message ?? "No verified smart wallet association is available."}`);
+        } catch {
+          lines.push(`${email}: I couldn't complete the Coretta lookup. This doesn't establish whether a wallet exists. Sign in if needed and retry.`);
+        }
+      }
+      if (!requestIsCurrent()) return;
+      const a = msg("assistant", lines.join("\n\n"));
+      setMessages((m) => [...m, a]);
+      void persistMessage("assistant", a.content, a.id);
+      setPhase("idle");
+      return;
+    }
+
     const savedRecipientQuestion =
       /^(?:what(?:'s| is| was)|show me|find)\s+(.+?(?:wallet|address))[?.!]*$/i.exec(trimmed);
     if (
@@ -784,10 +882,11 @@ export function useAgentChat(greeting?: string) {
       try {
         const registry = await apiFetch<{
           sourceChain: string;
+          sources: DamianBridgeDestination[];
           token: "USDC";
           destinations: DamianBridgeDestination[];
         }>("/v1/bridge/chains");
-        productAnswer = formatDamianRouteAnswer(registry.destinations);
+        productAnswer = formatDamianRouteAnswer(registry.destinations, registry.sources);
       } catch {
         productAnswer = answerDamianProductQuestion(trimmed);
       }
@@ -809,9 +908,9 @@ export function useAgentChat(greeting?: string) {
       /\bwhat('?s| is)\s+my\s+(smart\s+)?wallet\b/i.test(trimmed) ||
       /\bshow\s+(me\s+)?(my\s+)?(smart\s+)?wallet\s*address\b/i.test(trimmed);
 
-    const asksForBalanceOrWallet =
-      asksForWalletAddress ||
-      /\b(balance|how much|wallet summary|show my wallet|what'?s my)\b/i.test(trimmed);
+    const asksForBalance = isDamianBalanceQuestion(trimmed);
+    const addressOnly = asksForWalletAddress && !asksForBalance;
+    const asksForBalanceOrWallet = asksForWalletAddress || asksForBalance;
 
     const activePendingDraft =
       pendingDraftRef.current?.token === sessionToken
@@ -826,16 +925,15 @@ export function useAgentChat(greeting?: string) {
       try {
         const token = getApiToken();
         if (token) {
-          const me = await apiFetch<{
-            walletAddress?: string;
-            balanceUsdc: string;
-            balanceEurc: string;
-            identities: Array<{ type: string; value: string }>;
-          }>("/v1/me");
+          const [me, chainBalances] = await Promise.all([
+            apiFetch<DamianAccountBalance>("/v1/me"),
+            addressOnly ? Promise.resolve(null) : apiFetch<DamianChainBalances>("/v1/balances/chains").catch(() => null),
+          ]);
+          if (!requestIsCurrent()) return;
           const smartAddr = me.walletAddress?.trim() || null;
 
           // Address-only asks: return the full smart wallet address, never truncated.
-          if (asksForWalletAddress) {
+          if (addressOnly) {
             const lines = smartAddr
               ? [
                   "Your Coretta smart wallet address:",
@@ -855,17 +953,7 @@ export function useAgentChat(greeting?: string) {
             return;
           }
 
-          const lines = [
-            "Wallet Summary",
-            "",
-            `USDC:\n${me.balanceUsdc}`,
-            `EURC:\n${me.balanceEurc}`,
-            "",
-            `Smart Wallet (full address):\n${smartAddr ?? "Not provisioned"}`,
-            "",
-            "Last Updated:\nJust now",
-          ];
-          const a = msg("assistant", lines.join("\n"));
+          const a = msg("assistant", formatDamianWalletSummary(me, chainBalances));
           setMessages((m) => [...m, a]);
           void persistMessage("assistant", a.content, a.id);
           setPhase("idle");
@@ -873,7 +961,7 @@ export function useAgentChat(greeting?: string) {
         }
         if (address) {
           // No API session: can only report the connected EOA in full.
-          if (asksForWalletAddress) {
+          if (addressOnly) {
             const lines = [
               "Connected wallet address (EOA):",
               "",
@@ -905,8 +993,9 @@ export function useAgentChat(greeting?: string) {
               args: [address],
             }),
           ]);
+          if (!requestIsCurrent()) return;
           const lines = [
-            "Wallet Summary",
+            "Connected wallet balances on Arc",
             "",
             `USDC:\n${formatUnits(usdcRaw as bigint, 6)}`,
             `EURC:\n${formatUnits(eurcRaw as bigint, 6)}`,
@@ -914,6 +1003,7 @@ export function useAgentChat(greeting?: string) {
             `Connected Wallet (full address):\n${address}`,
             "",
             "Last Updated:\nJust now",
+            "Sign in to see your Coretta smart wallet's CCTP chain balances.",
           ];
           const a = msg("assistant", lines.join("\n"));
           setMessages((m) => [...m, a]);
@@ -928,6 +1018,7 @@ export function useAgentChat(greeting?: string) {
         setPhase("idle");
         return;
       } catch {
+        if (!requestIsCurrent()) return;
         const a = msg(
           "assistant",
           "I couldn't fetch your wallet details right now. Please try again shortly.",
@@ -980,7 +1071,6 @@ export function useAgentChat(greeting?: string) {
           : "/v1/user/usage";
         const usage = await apiFetch<import("@coretta/shared").UserUsageMetrics>(usagePath);
         const remainingTx = Math.max(0, usage.sponsoredTxLimit - usage.sponsoredTxCount);
-        const remainingUsd = Math.max(0, usage.sponsoredUsdLimit - usage.sponsoredUsdSpent);
         const remainingAi = Math.max(0, usage.aiRequestLimit - usage.aiRequestCount);
         const remainingOtp = Math.max(0, usage.otpRequestLimit - usage.otpRequestCount);
         const hrs = Math.floor(usage.resetInSeconds / 3600);
@@ -994,8 +1084,9 @@ export function useAgentChat(greeting?: string) {
             : "Wallet: (account-level; connect a wallet for per-address tracking)",
           `Live: ${usage.live ? "yes" : "no"}`,
           `User Tier: ${usage.userTier.toUpperCase()}`,
-          `Transfer volume: $${usage.sponsoredUsdSpent.toFixed(2)} / $${usage.sponsoredUsdLimit} (Remaining: $${remainingUsd.toFixed(2)})`,
-          `Transfers: ${usage.sponsoredTxCount} / ${usage.sponsoredTxLimit} (Remaining: ${remainingTx})`,
+          "Per-token payment limits and pending reservations are in Settings > Payments > Guard.",
+          "USDC and EURC aren't combined as a dollar balance. Fee sponsorship isn't guaranteed.",
+          `Legacy remittance quota: ${usage.sponsoredTxCount} / ${usage.sponsoredTxLimit} (Remaining: ${remainingTx})`,
           `AI Requests Used: ${usage.aiRequestCount} / ${usage.aiRequestLimit} (Remaining: ${remainingAi})`,
           `OTP Requests Used: ${usage.otpRequestCount} / ${usage.otpRequestLimit} (Remaining: ${remainingOtp})`,
           `Voice Requests: ${usage.voiceRequestCount}`,
@@ -1034,7 +1125,8 @@ export function useAgentChat(greeting?: string) {
       return;
     }
 
-    let intentInput = trimmed;
+    let intentInput = instructionSelection && "instruction" in instructionSelection
+      ? instructionSelection.instruction : completedInstruction ?? trimmed;
     const referencesPreviousAddress =
       /\b(same|previous|last)\s+(?:recipient|address)\b/i.test(trimmed) ||
       /\baddress\s+i\s+used\s+(?:last time|before|yesterday)\b/i.test(trimmed);
@@ -1275,7 +1367,20 @@ export function useAgentChat(greeting?: string) {
       ? failedDraft
       : activePendingDraft;
     const result = parseUserIntent(intentInput, previous);
+    if (instructionSelection && "instruction" in instructionSelection && paymentInstructionsRef.current) {
+      paymentInstructionsRef.current.selectedIndex = instructionSelection.index;
+    }
     if (!result.ok) {
+      if (result.instructions) {
+        pendingDraftRef.current = null;
+        paymentInstructionsRef.current = {
+          instructions: result.instructions, submittedIndices: [],
+          token: sessionToken, epoch: conversationEpochRef.current,
+        };
+      }
+      if (result.reason !== "blocked" && paymentClarification(intentInput)) {
+        pendingInstructionRef.current = { text: intentInput, token: sessionToken, epoch: conversationEpochRef.current };
+      }
       if (result.draft) {
         pendingDraftRef.current = {
           draft: structuredClone(result.draft),
@@ -1289,14 +1394,16 @@ export function useAgentChat(greeting?: string) {
             "/v1/ai/respond",
             {
               method: "POST",
-              body: JSON.stringify({ conversationId, message: trimmed }),
+              body: JSON.stringify({ conversationId: conversationIdRef.current ?? await ensureConversation(), message: trimmed }),
             },
           );
+          if (!requestIsCurrent()) return;
           if (response.available && response.reply) content = response.reply;
         } catch {
           // Keep the local, deterministic response when the optional model is unavailable.
         }
       }
+      if (!requestIsCurrent()) return;
       const a = msg("assistant", content);
       setMessages((m) => [...m, a]);
       void persistMessage("assistant", content, a.id);
@@ -1318,6 +1425,8 @@ export function useAgentChat(greeting?: string) {
 
     const previewBase = { ...result.preview };
     if (!requestIsCurrent()) return;
+    // A new standalone payment replaces the list. Corrections and selected parts retain it.
+    if (!instructionSelection && !completedInstruction && parseUserIntent(intentInput).ok) paymentInstructionsRef.current = null;
     pendingDraftRef.current = { draft: structuredClone(result.preview), token: sessionToken };
     const preparingContent = composeDamianResponse(
       {
@@ -1344,6 +1453,65 @@ export function useAgentChat(greeting?: string) {
       previewBase.action === "sendUSDC" ||
       previewBase.action === "sendEURC" ||
       previewBase.action === "swapAndSend";
+
+    if (isSend) {
+      try {
+        const resolveEmail = async (email: string) => {
+          const result = await apiFetch<{ status: string; address?: string; message?: string }>("/v1/recipients/email/lookup", {
+            method: "POST", body: JSON.stringify({ email, chain: previewBase.sourceChain ?? "Arc_Testnet" }),
+          });
+          if (result.status !== "ready" || !result.address || !/^0x[a-fA-F0-9]{40}$/.test(result.address)) {
+            throw new Error(`${email}: ${result.message ?? "No verified receiving wallet is available."}`);
+          }
+          return result.address;
+        };
+        if (previewBase.batch?.length) {
+          for (const entry of previewBase.batch) if (entry.identityType === "email") {
+            entry.displayAddress = await resolveEmail(entry.name);
+          }
+        } else if (recipientLooksLikeEmail) {
+          previewBase.recipientIdentity = previewBase.recipientIdentity ?? previewBase.recipient;
+          previewBase.recipient = await resolveEmail(previewBase.recipientIdentity);
+        }
+      } catch (error) {
+        const a = msg("assistant", `${error instanceof Error ? error.message : "The recipient lookup couldn't be completed."} No payment was prepared and no wallet was created.`);
+        if (!requestIsCurrent()) return;
+        setMessages((m) => [...m, a]);
+        void persistMessage("assistant", a.content, a.id);
+        setPhase("idle");
+        return;
+      }
+    }
+
+    if (previewBase.action === "bridgeUSDC" || previewBase.action === "swapAndBridge") {
+      try {
+        const resolveBridgeIdentity = async (recipient: string, destinationChain: string) => {
+          if (/^0x[a-fA-F0-9]{40}$/.test(recipient) || recipient === BOUND_SMART_WALLET || recipient === BOUND_MAIN_WALLET) return recipient;
+          const resolved = await apiFetch<{ address: string }>("/v1/bridge/recipients/resolve", {
+            method: "POST", body: JSON.stringify({ recipient, destinationChain }),
+          });
+          if (!/^0x[a-fA-F0-9]{40}$/.test(resolved.address)) throw new Error("The recipient lookup didn't return a valid destination wallet.");
+          return resolved.address;
+        };
+        if (previewBase.batch?.length) {
+          for (const entry of previewBase.batch) {
+            entry.name = await resolveBridgeIdentity(entry.name, entry.destinationChain ?? previewBase.destinationChain!);
+            entry.displayAddress = entry.name;
+          }
+        } else {
+          previewBase.recipient = await resolveBridgeIdentity(previewBase.recipient, previewBase.destinationChain!);
+        }
+        if (!requestIsCurrent()) return;
+      } catch (error) {
+        if (!requestIsCurrent()) return;
+        const content = error instanceof Error ? error.message : "I couldn't resolve the bridge recipient. Use a full destination wallet address.";
+        const response = msg("assistant", content);
+        setMessages((messages) => [...messages, response]);
+        void persistMessage("assistant", content, response.id);
+        setPhase("idle");
+        return;
+      }
+    }
 
     if (
       isSend &&
@@ -1605,6 +1773,29 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
+    if (isSend && previewBase.sourceChain && previewBase.sourceChain !== "Arc_Testnet") {
+      try {
+        if (previewBase.batch?.length) throw new Error("Multi-recipient sends on this network need separate previews for now. Nothing was sent. Arc batches and cross-chain bridge batches remain available.");
+        const quote = await apiFetch<{ quoteToken: string; expiresAt: string; recipientAddress: string; executionGasCeiling: string; gasAsset: string }>("/v1/sends/preview", {
+          method: "POST", body: JSON.stringify({ chain: previewBase.sourceChain, asset: previewBase.asset, amount: previewBase.amount,
+            recipient: previewBase.recipientIdentity ?? previewBase.recipient }),
+        });
+        previewBase.recipient = quote.recipientAddress;
+        previewBase.sendQuoteToken = quote.quoteToken;
+        previewBase.quoteExpiresAt = quote.expiresAt;
+        previewBase.sponsorship = "user-paid";
+        previewBase.transactionFee = `${quote.executionGasCeiling} ${quote.gasAsset} execution gas ceiling`;
+        previewBase.riskWarning = "Direct send on the selected network. This quote doesn't guarantee gas sponsorship or cap additional network charges.";
+      } catch (error) {
+        if (!requestIsCurrent()) return;
+        const a = msg("assistant", error instanceof Error ? error.message : "I couldn't verify the send balance and fees. No preview was created.");
+        setMessages((m) => [...m, a]);
+        void persistMessage("assistant", a.content, a.id);
+        setPhase("idle");
+        return;
+      }
+    }
+
     const isSwap =
       previewBase.action === "swapUSDCtoEURC" ||
       previewBase.action === "swapEURCtoUSDC" ||
@@ -1631,11 +1822,16 @@ export function useAgentChat(greeting?: string) {
           ok: true;
           amount: string;
           totalAmount?: string;
+          quoteToken?: string;
+          expiresAt?: string;
+          legs?: Array<{ quoteToken?: string; expiresAt?: string }>;
           feeTotal: string;
+          feeDisplay?: string;
           quotedAt: string;
         }>(previewBase.batch?.length ? "/v1/bridge/batches/estimate" : "/v1/bridge/estimate", {
           method: "POST",
           body: JSON.stringify({
+            sourceChain: previewBase.sourceChain ?? "Arc_Testnet",
             destinationChain: previewBase.destinationChain,
             ...(previewBase.batch?.length
               ? { recipients: bridgeRecipients }
@@ -1649,8 +1845,13 @@ export function useAgentChat(greeting?: string) {
           previewBase.amount = estimate.totalAmount;
           previewBase.totalAmount = estimate.totalAmount;
         }
+        previewBase.bridgeQuoteToken = estimate.quoteToken;
+        previewBase.quoteExpiresAt = estimate.expiresAt ?? estimate.legs?.[0]?.expiresAt;
+        if (previewBase.batch && estimate.legs) {
+          previewBase.batch = previewBase.batch.map((recipient, index) => ({ ...recipient, quoteToken: estimate.legs?.[index]?.quoteToken }));
+        }
         previewBase.estimatedBridgeFee = estimate.feeTotal;
-        previewBase.transactionFee = `${estimate.feeTotal} USDC estimated${previewBase.batch?.length ? " across all legs" : ""}`;
+        previewBase.transactionFee = `${estimate.feeDisplay ?? `${estimate.feeTotal} USDC`} estimated${previewBase.batch?.length ? " across all legs" : ""}`;
         previewBase.quotedAt = estimate.quotedAt;
       } catch (error) {
         const content =
@@ -1680,12 +1881,18 @@ export function useAgentChat(greeting?: string) {
           ok: true;
           amountOut: string;
           quotedAt: string;
+          quoteToken: string;
+          expiresAt: string;
+          minimumOutput: string;
         }>("/v1/swap/estimate", {
           method: "POST",
           body: JSON.stringify({ tokenIn, tokenOut, amountIn: previewBase.amount }),
         });
         if (!requestIsCurrent()) return;
         previewBase.receiveAmount = quote.amountOut;
+        previewBase.swapQuoteToken = quote.quoteToken;
+        previewBase.quoteExpiresAt = quote.expiresAt;
+        previewBase.minimumReceiveAmount = quote.minimumOutput;
         previewBase.quoteStatus = "ready";
         previewBase.quotedAt = quote.quotedAt;
         if (
@@ -1762,17 +1969,22 @@ export function useAgentChat(greeting?: string) {
         const estimate = await apiFetch<{
           ok: true;
           feeTotal: string;
+          feeDisplay?: string;
           quotedAt: string;
+          quoteToken?: string;
+          expiresAt?: string;
         }>("/v1/bridge/estimate", {
           method: "POST",
           body: JSON.stringify({
+            sourceChain: previewBase.sourceChain ?? "Arc_Testnet",
             destinationChain: previewBase.destinationChain,
             recipientAddress: previewBase.recipient,
             amount: previewBase.totalAmount,
           }),
         });
         previewBase.estimatedBridgeFee = estimate.feeTotal;
-        previewBase.transactionFee = `${estimate.feeTotal} USDC estimated`;
+        previewBase.transactionFee = `${estimate.feeDisplay ?? `${estimate.feeTotal} USDC`} estimated`;
+        previewBase.bridgeQuoteToken = estimate.quoteToken;
         previewBase.quotedAt = estimate.quotedAt;
       } catch (error) {
         const content =
@@ -1881,6 +2093,10 @@ export function useAgentChat(greeting?: string) {
   const markExecuting = useCallback(() => {
     const current = lockedRef.current;
     if (!current) return;
+    const instructions = paymentInstructionsRef.current;
+    if (instructions?.selectedIndex !== undefined && !instructions.submittedIndices.includes(instructions.selectedIndex)) {
+      instructions.submittedIndices.push(instructions.selectedIndex);
+    }
     pendingDraftRef.current = null;
     setExecutionsInFlight((count) => count + 1);
     setPhase("idle");
@@ -2037,19 +2253,24 @@ export function useAgentChat(greeting?: string) {
       setMessages((m) => [...m, completion]);
       void persistMessage("assistant", completion.content, completion.id);
 
-      const addressMatch = /^0x[a-fA-F0-9]{40}$/.exec(completedPreview.recipient.trim());
-      if (event === "transaction_settled" && savedRecipientsEnabled && addressMatch) {
-        void apiFetch<{ recipients: Array<{ address: string }> }>(
-          "/v1/ai/saved-recipients",
-        )
-          .then((result) => {
+      const completionToken = getApiToken();
+      const completionEpoch = conversationEpochRef.current;
+      if (event === "transaction_settled" && savedRecipientsEnabled && completionToken) {
+        void Promise.all([
+          apiFetch<AccountWalletBindings>("/v1/wallet/status"),
+          apiFetch<{ recipients: Array<{ address: string }> }>("/v1/ai/saved-recipients"),
+        ])
+          .then(([bindings, result]) => {
+            if (getApiToken() !== completionToken || conversationEpochRef.current !== completionEpoch) return;
+            const candidate = externalRecipientSaveCandidate(completedPreview, bindings, address);
+            if (!candidate) return;
             const alreadySaved = result.recipients.some(
-              (recipient) => recipient.address.toLowerCase() === addressMatch[0].toLowerCase(),
+              (recipient) => recipient.address.toLowerCase() === candidate.toLowerCase(),
             );
             if (alreadySaved) return;
             setPendingRecipientSave({
               stage: "offer",
-              address: addressMatch[0],
+              address: candidate,
               transferId: settlement?.transferId,
             });
             const offer = msg("assistant", "Want me to save that address for next time?");
@@ -2061,7 +2282,7 @@ export function useAgentChat(greeting?: string) {
     }
     setPreview(null);
     lockedRef.current = null;
-  }, [persistMessage, savedRecipientsEnabled, updateTxCard]);
+  }, [address, persistMessage, savedRecipientsEnabled, updateTxCard]);
 
   const failExecution = useCallback((
     txId: string,
@@ -2147,6 +2368,8 @@ export function useAgentChat(greeting?: string) {
   }, [persistMessage, updateTxCard]);
 
   const cancelPreview = useCallback(() => {
+    paymentInstructionsRef.current = null;
+    pendingInstructionRef.current = null;
     pendingDraftRef.current = null;
     intentEpochRef.current += 1;
     const cancelled = lockedRef.current;

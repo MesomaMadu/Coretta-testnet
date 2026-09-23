@@ -18,6 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import CRLogo from "@/components/shared/CRLogo";
 import { BRAND_NAME } from "@/lib/brand";
+import styles from "./AppSidebar.module.css";
 
 interface Props {
   active?: string;
@@ -60,6 +61,7 @@ export default function AppSidebar({
 }: Props) {
   const [copied, setCopied] = useState(false);
   const [collapsed, setCollapsed] = useState(true);
+  const [iconClicks, setIconClicks] = useState<Record<string, number>>({});
 
   const copyAddress = async () => {
     if (!address) return;
@@ -71,7 +73,7 @@ export default function AppSidebar({
   return (
     <aside
       className={cn(
-        "fixed inset-x-0 bottom-0 z-40 flex h-16 w-full shrink-0 flex-row border-t border-white/10 bg-[#211D32]/95 p-2 text-white shadow-[inset_-1px_0_0_rgba(255,255,255,0.08),0_18px_45px_rgba(0,0,0,0.18)] backdrop-blur-xl transition-[width] duration-200 md:static md:h-full md:flex-col md:border-r-0 md:border-t-0 md:p-4",
+        "fixed inset-x-0 bottom-0 z-40 flex h-[calc(4rem+env(safe-area-inset-bottom))] w-full shrink-0 flex-row border-t border-white/10 bg-[#2D283F] p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-white transition-[width] duration-200 motion-reduce:transition-none max-md:border-white/15 max-md:bg-[#2D283F]/95 max-md:bg-[linear-gradient(160deg,rgba(143,92,255,0.08),transparent_55%)] max-md:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_-8px_28px_rgba(45,40,63,0.18)] max-md:backdrop-blur-2xl max-md:backdrop-saturate-150 max-md:supports-[backdrop-filter]:bg-[#2D283F]/90 md:relative md:inset-auto md:h-full md:flex-col md:overflow-y-auto md:border-r md:border-t-0 md:p-4",
         collapsed ? "md:w-[4.5rem]" : "md:w-56",
       )}
     >
@@ -111,15 +113,15 @@ export default function AppSidebar({
         </button>
       </div>
 
-      <nav className="flex flex-1 flex-row gap-1 md:flex-col">
+      <nav aria-label="Main navigation" className="flex flex-1 flex-row items-center gap-1 md:flex-col md:items-stretch">
         {NAV.map((item) => {
           const isActive = active === item.id;
           const className = cn(
-            "relative flex w-full flex-1 items-center justify-center gap-2 rounded-xl px-2 py-2 text-xs font-medium transition-colors duration-200 md:flex-none md:justify-start md:gap-3 md:rounded-full md:px-3 md:py-2.5 md:text-sm",
+            "relative flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-2 py-2 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white/80 md:w-full md:flex-none md:justify-start md:gap-3 md:rounded-full md:px-3 md:py-2.5 md:text-sm",
             collapsed && "md:justify-center md:px-0",
             isActive
-              ? "bg-[#7C4DFF] text-white shadow-[0_10px_24px_rgba(124,77,255,0.28)] md:bg-transparent md:shadow-none"
-              : "text-white/60 hover:bg-white/8 hover:text-white",
+              ? "text-white max-md:bg-white/15 max-md:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.15)]"
+              : "text-white/80 hover:text-white max-md:hover:bg-white/10",
           );
 
           const inner = (
@@ -130,8 +132,15 @@ export default function AppSidebar({
                   className="absolute top-1/2 hidden -left-4 -translate-y-1/2 border-y-[5px] border-l-[6px] border-y-transparent border-l-[#F7F5FA] md:block"
                 />
               )}
-              <item.icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="hidden sm:inline">{item.label}</span>}
+              <span
+                key={iconClicks[item.id] ?? 0}
+                aria-hidden="true"
+                className={cn("inline-flex shrink-0", styles.icon)}
+                data-motion={iconClicks[item.id] ? item.id : undefined}
+              >
+                <item.icon className="h-4 w-4" />
+              </span>
+              {!collapsed && <span className="hidden md:inline">{item.label}</span>}
               {item.id === "approvals" && unreadCount > 0 && (
                 <span className="absolute right-1.5 top-1 min-w-4 rounded-full bg-white px-1 text-center text-[9px] leading-4 text-[#5C35D6] md:right-2">
                   {unreadCount > 99 ? "99+" : unreadCount}
@@ -160,9 +169,16 @@ export default function AppSidebar({
               key={item.id}
               type="button"
               className={className}
-              onClick={onClick}
+              onClick={() => {
+                setIconClicks((counts) => ({
+                  ...counts,
+                  [item.id]: (counts[item.id] ?? 0) + 1,
+                }));
+                onClick?.();
+              }}
               aria-pressed={isActive}
-              title={collapsed ? item.label : undefined}
+              aria-label={item.label}
+              title={item.label}
             >
               {inner}
             </button>

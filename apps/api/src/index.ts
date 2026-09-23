@@ -1,11 +1,19 @@
 import "./types.js";
 import Fastify from "fastify";
-import cors from "@fastify/cors";
+import { randomUUID } from "node:crypto";
+import { registerApiCors } from "./lib/http-cors.js";
 import { config } from "./config.js";
 import { registerRoutes } from "./routes/index.js";
 import { log } from "./lib/log.js";
+import { startPaymentRecovery } from "./services/payment-recovery.js";
+import { prisma, assertPaymentDatabaseIsolation } from "@coretta/db";
 
-const app = Fastify({ logger: true });
+const app = Fastify({
+  genReqId: () => randomUUID(),
+  logger: { serializers: { req: (req) => ({ method: req.method,
+    url: String(req.url).split("?")[0].replace(/(\/payment-requests\/)[^/]+/, "$1[redacted]") }) } },
+});
+app.addHook("onSend", async (req, reply) => { reply.header("X-Request-Id", req.id); });
 
 function resolveCorsOrigin(): boolean | string | string[] | RegExp {
   const raw = config.corsOrigin;
@@ -19,14 +27,12 @@ function resolveCorsOrigin(): boolean | string | string[] | RegExp {
   return raw;
 }
 
-await app.register(cors, {
-  origin: resolveCorsOrigin(),
-  credentials: true,
-});
+await registerApiCors(app, resolveCorsOrigin());
 
 app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
-  log.error("api", err.message ?? "Unhandled error", {
-    url: req.url,
+  log.error("api", "Request failed", {
+    requestId: req.id,
+    route: req.routeOptions.url,
     method: req.method,
     code: err.code,
   });
@@ -34,12 +40,16 @@ app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, r
   reply.code(status).send({
     code: err.code ?? "INTERNAL_ERROR",
     message: status >= 500 ? "Internal server error" : err.message,
+    requestId: req.id,
   });
 });
 
+await assertPaymentDatabaseIsolation(prisma);
 await registerRoutes(app);
+const stopRecovery = startPaymentRecovery(() => log.warn("recovery", "Payment reconciliation is unavailable; no payment was resubmitted."));
+app.addHook("onClose", async () => { stopRecovery(); });
 
-app.listen({ port: config.port, host: "0.0.0.0" }, (err, addr) => {
+app.listen({ port: config.port, host: config.host }, (err, addr) => {
   if (err) {
     log.error("api", "Failed to start server", { message: err.message });
     process.exit(1);

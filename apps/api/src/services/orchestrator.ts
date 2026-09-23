@@ -4,6 +4,7 @@ import {
   waitForCircleTransaction,
 } from "./transactions.js";
 import { prisma } from "@coretta/db";
+import { runGuardedPayment, assertGuardActive } from "./payment-guard.js";
 import {
   sendTokenTransferUserOp,
   createSmartAccountFromOwnerKey,
@@ -23,6 +24,7 @@ import {
 } from "./wallet.js";
 import { log } from "../lib/log.js";
 import { config } from "../config.js";
+import { requireEmailRecipient } from "./recipient-resolution.js";
 import { trackUsageEvent } from "./limits.js";
 import { createUserNotification } from "./approvals.js";
 import type { Prisma } from "@coretta/db";
@@ -99,7 +101,9 @@ export async function createRemittance({
       recipientUser = identity?.user ?? null;
     }
   } else {
-    const resolved = await resolveRecipientWallet(recipientType, recipientValue);
+    const resolved = recipientType === "email"
+      ? await requireEmailRecipient(recipientValue)
+      : await resolveRecipientWallet(recipientType, recipientValue);
     recipientUser = resolved.user;
     recipientWallet = resolved.wallet;
     destinationAddress = resolved.wallet.scaAddress;
@@ -453,6 +457,8 @@ export async function executeRemittance(transferId: string) {
   if (["PENDING_APPROVAL", "REJECTED", "EXPIRED"].includes(transfer.state)) {
     throw new Error(`TRANSFER_NOT_EXECUTABLE:${transfer.state}`);
   }
+  if (transfer.state === "UNKNOWN") throw new Error("Payment outcome unknown. Check Activity before submitting a replacement.");
+  await assertGuardActive(transfer.senderUserId);
 
   const destinationAddress =
     transfer.destinationAddress ?? transfer.recipientWallet?.scaAddress;
@@ -474,14 +480,17 @@ export async function executeRemittance(transferId: string) {
         return refreshCircleRemittance(transferId);
       }
 
-      const result = await sendCircleTokenTransfer({
-        vendorWalletId: transfer.senderWallet.vendorWalletId,
+      const result = await runGuardedPayment({ userId: transfer.senderUserId, idempotencyKey: transfer.idempotencyKey,
+        kind: "send", asset: transfer.asset === "EURC" ? "EURC" : "USDC", amount: formatMicroToUsdc(transfer.amountMicro),
+        sourceChain: "Arc_Testnet", destinationChain: "Arc_Testnet", recipientAddress: destinationAddress,
+      }, () => sendCircleTokenTransfer({
+        vendorWalletId: transfer.senderWallet.vendorWalletId!,
         recipientAddress: destinationAddress,
         amountMicro: transfer.amountMicro,
         asset: transfer.asset === "EURC" ? "EURC" : "USDC",
         // Stable key so accidental double-execute of same transfer does not double-spend
         idempotencyKey: transfer.idempotencyKey,
-      });
+      }), (submission) => ({ status: "PENDING", providerRef: submission.circleTxId }));
 
       const submitted = await prisma.transfer.update({
         where: { id: transferId },
@@ -522,13 +531,16 @@ export async function executeRemittance(transferId: string) {
     const ownerKey = await getOwnerKeyForWallet(transfer.senderWalletId);
     const { account } = await createSmartAccountFromOwnerKey(ownerKey, client);
 
-    const { userOpHash, transactionHash } = await sendTokenTransferUserOp({
+    const { userOpHash, transactionHash } = await runGuardedPayment({ userId: transfer.senderUserId,
+      idempotencyKey: transfer.idempotencyKey, kind: "send", asset: transfer.asset === "EURC" ? "EURC" : "USDC",
+      amount: formatMicroToUsdc(transfer.amountMicro), sourceChain: "Arc_Testnet", destinationChain: "Arc_Testnet", recipientAddress: destinationAddress,
+    }, () => sendTokenTransferUserOp({
       account,
       client,
       recipient: destinationAddress as Address,
       amountMicro: transfer.amountMicro,
       tokenAddress: (transfer.asset === "EURC" ? EURC_ADDRESS : USDC_ADDRESS) as Address,
-    });
+    }), (submission) => ({ status: "COMPLETE", txHash: submission.transactionHash }));
 
     return markSettledAndBumpLimits({
       transferId,
@@ -538,6 +550,9 @@ export async function executeRemittance(transferId: string) {
       userOpHash,
     });
   } catch (err) {
+    const code = (err as { code?: string })?.code ?? "";
+    // Guard failures happen before the provider callback. Keep the payment's existing state.
+    if (/^(GUARD_|RECIPIENT_APPROVAL_|PER_PAYMENT_|DAILY_|ACCOUNT_RESTRICTED|IDEMPOTENCY_|PAYMENT_ALREADY_CLAIMED|PAYMENT_NOT_RECOVERABLE|PAYMENT_RECOVERY_UNAVAILABLE)/.test(code)) throw err;
     const message = err instanceof Error ? err.message : "UNKNOWN_ERROR";
     log.remit("executeRemittance failed", { transferId, message });
     if (/paymaster|permit|sponsorship/i.test(message)) {
@@ -550,9 +565,8 @@ export async function executeRemittance(transferId: string) {
     if (!current?.circleTxId) {
       await prisma.transfer.update({
         where: { id: transferId },
-        data: { state: "FAILED", failureReason: message },
+        data: { state: "UNKNOWN", failureReason: "The outcome needs reconciliation. Funds may have moved. Don't submit a replacement." },
       });
-      await releaseReservedLimits(transferId);
       const approval = await prisma.transferApproval.findUnique({
         where: { transferId },
       });
@@ -561,9 +575,9 @@ export async function executeRemittance(transferId: string) {
           userId: transfer.senderUserId,
           transferId,
           approvalId: approval.id,
-          type: "TRANSFER_FAILED",
-          title: "Payment failed",
-          body: `The ${formatMicroToUsdc(transfer.amountMicro)} ${transfer.asset} payment failed after approval.`,
+          type: "TRANSFER_PENDING",
+          title: "Payment outcome unconfirmed",
+          body: `The ${formatMicroToUsdc(transfer.amountMicro)} ${transfer.asset} payment needs reconciliation. Don't submit a replacement.`,
         });
       }
     }

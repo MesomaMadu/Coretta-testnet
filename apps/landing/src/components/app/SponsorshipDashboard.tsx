@@ -224,10 +224,6 @@ export default function SponsorshipDashboard() {
     return `${hrs}h ${mins}m`;
   };
 
-  const usdPercent = Math.min(
-    100,
-    Math.round((metrics.sponsoredUsdSpent / (metrics.sponsoredUsdLimit || 1)) * 100),
-  );
 
   return (
     <motion.div
@@ -282,36 +278,20 @@ export default function SponsorshipDashboard() {
           className="rounded-2xl border border-black/10 bg-white p-6 shadow-sm"
         >
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-black">Daily Transfer Allowance</h2>
+            <h2 className="text-sm font-semibold text-black">Daily payment limits</h2>
             <span className="flex items-center gap-1 text-xs text-black/50">
               <Clock className="h-3.5 w-3.5 text-[#0A0A0A]" /> Resets in{" "}
               {formatTimer(metrics.resetInSeconds)}
             </span>
           </div>
 
-          <div className="mb-2 flex items-baseline justify-between">
-            <span className="text-2xl font-bold text-black">
-              ${metrics.sponsoredUsdSpent.toFixed(2)}
-            </span>
-            <span className="text-xs text-black/50">
-              / ${metrics.sponsoredUsdLimit} volume
-            </span>
-          </div>
-
-          <div className="h-3 w-full overflow-hidden rounded-full bg-black/10 p-0.5">
-            <motion.div
-              className="h-full rounded-full bg-black"
-              initial={{ width: 0 }}
-              animate={{ width: `${usdPercent}%` }}
-              transition={{ duration: 0.4, ease: "easeOut" }}
-            />
-          </div>
+          <p className="text-sm leading-6 text-black/65">USDC and EURC have separate token limits. Open Settings → Payments → Guard for saved limits and pending reservations. These counters don't establish fee sponsorship or a combined dollar value.</p>
         </motion.div>
 
         <motion.div variants={fadeUpItem} className="grid gap-4 sm:grid-cols-2">
           <QuotaCard
             icon={Zap}
-            title="Transactions"
+            title="Legacy remittance quota"
             current={metrics.sponsoredTxCount}
             limit={metrics.sponsoredTxLimit}
           />

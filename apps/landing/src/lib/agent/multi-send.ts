@@ -2,14 +2,14 @@ import type { AssetSymbol } from "@/lib/chains";
 import type { BatchRecipient } from "./types";
 import { validateAmountToken } from "./security";
 import {
-  findCctpEvmTestnetDestinationMentions,
+  parseCctpRoute,
   MAX_BATCH_RECIPIENTS,
   type CctpEvmTestnetChainId,
 } from "@coretta/shared";
 import {
-  accountWalletPlaceholderFromText,
   displayAccountWalletRecipient,
 } from "./wallet-recipient";
+import { bridgeRecipient } from "./bridge-language";
 
 const EVM_ADDRESS_ONLY_RE = /^0x[a-fA-F0-9]{40}$/;
 const EMAIL_ONLY_RE = /^[\w.+-]+@[\w.-]+\.\w+$/;
@@ -42,6 +42,8 @@ export type BridgeBatchAllocation = {
 };
 
 export type MultiNetworkBridgePlan = {
+  sourceChain: CctpEvmTestnetChainId;
+  sourceChainLabel: string;
   recipients: BatchRecipient[];
   total: string;
   allocation: "equal-total" | "fixed-each" | "custom" | "random";
@@ -255,7 +257,9 @@ function withDestination(
 export function parseMultiNetworkBridgePlan(
   text: string,
 ): MultiNetworkBridgeParse | null {
-  const mentions = findCctpEvmTestnetDestinationMentions(text);
+  const route = parseCctpRoute(text);
+  if (route.error) return { ok: false, message: route.error };
+  const mentions = route.destinations;
   const distinctChains = [
     ...new Map(mentions.map((mention) => [mention.chain.id, mention.chain])).values(),
   ];
@@ -264,7 +268,7 @@ export function parseMultiNetworkBridgePlan(
   const addresses = [...text.matchAll(/0x[a-fA-F0-9]{40}(?![a-fA-F0-9])/g)].map(
     (match) => ({ name: match[0], index: match.index ?? 0 }),
   );
-  const accountRecipient = accountWalletPlaceholderFromText(text);
+  const accountRecipient = bridgeRecipient(text);
   let legs: Array<{
     name: string;
     destinationChain: CctpEvmTestnetChainId;
@@ -338,6 +342,20 @@ export function parseMultiNetworkBridgePlan(
     };
   }
 
+  const declaredChainCount = /\b(\d+)\s+(?:destination\s+)?(?:chains|networks)\b/i.exec(text);
+  if (declaredChainCount && Number(declaredChainCount[1]) !== distinctChains.length) {
+    return {
+      ok: false,
+      message: `You requested ${declaredChainCount[1]} destination chains, but I identified ${distinctChains.length}. Please name every destination network.`,
+    };
+  }
+  if (/\b(?:in\s+half|into\s+(?:two|2)\s+halves|half\s+(?:to\s+)?each|both\s+(?:chains|networks))\b/i.test(text) && legs.length !== 2) {
+    return {
+      ok: false,
+      message: `You asked for two halves, but named ${legs.length} destination transfers. Which two should receive the halves, or should I split the total equally across all ${legs.length}?`,
+    };
+  }
+
   const tokens = amountTokens(text);
   if (tokens.length === 0) {
     return {
@@ -378,6 +396,11 @@ export function parseMultiNetworkBridgePlan(
       amounts = candidateAmounts;
       total = formatMicro(candidateTotal);
       allocation = "custom";
+    } else if (tokens.length > 1) {
+      return {
+        ok: false,
+        message: "The destination amounts don't match the total or the number of transfers. State one amount per destination, and make sure they add up to the total.",
+      };
     } else if (
       /\b(?:equal|equally|even|evenly|half|split|divide|share|spread|distribute|allocate)\b/i.test(
         text,
@@ -405,6 +428,8 @@ export function parseMultiNetworkBridgePlan(
   return {
     ok: true,
     plan: {
+      sourceChain: route.source.id,
+      sourceChainLabel: route.source.label,
       recipients: legs.map((leg, index) =>
         withDestination(
           leg.name,

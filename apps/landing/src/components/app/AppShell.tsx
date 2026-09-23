@@ -39,6 +39,8 @@ function AppShellContent() {
   const router = useRouter();
   const [walletOpen, setWalletOpen] = useState(false);
   const [view, setView] = useState<AppView>("dashboard");
+  const [chatVisited, setChatVisited] = useState(false);
+  const [composerDraft, setComposerDraft] = useState<{ id: number; text: string } | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const { address, status } = useAccount();
@@ -61,8 +63,21 @@ function AppShellContent() {
   const onboardingOpen = hydrated && profile.onboardingVersion < 1;
 
   useEffect(() => {
-    if (onboardingOpen) router.replace("/app/onboarding");
+    if (onboardingOpen) router.replace(`/app/onboarding${/^#request=[A-Za-z0-9_-]{43}$/.test(window.location.hash) ? window.location.hash : ""}`);
   }, [onboardingOpen, router]);
+
+  useEffect(() => {
+    const openRequest = () => { if (/^#(?:request=[A-Za-z0-9_-]{43}|payments=guard)$/.test(window.location.hash)) setView("settings"); };
+    const draft = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof text !== "string" || !text.trim() || text.length > 2000) return;
+      setComposerDraft({ id: Date.now(), text }); setChatVisited(true); setView("chat");
+    };
+    openRequest();
+    window.addEventListener("hashchange", openRequest);
+    window.addEventListener("coretta-draft-message", draft);
+    return () => { window.removeEventListener("hashchange", openRequest); window.removeEventListener("coretta-draft-message", draft); };
+  }, []);
 
   // Disconnect UI reset is owned by useWalletSession (debounced) via coretta-wallet-disconnect.
   // Do not fire that event here on status flicker — it was clearing the agent mid-reconnect.
@@ -140,7 +155,10 @@ function AppShellContent() {
           onDashboardClick={() => setView("dashboard")}
           onSettingsClick={() => setView("settings")}
           onUsageClick={() => setView("usage")}
-          onChatClick={() => setView("chat")}
+          onChatClick={() => {
+            setChatVisited(true);
+            setView("chat");
+          }}
           onApprovalsClick={() => setView("approvals")}
           onActivityClick={() => setView("activity")}
           onConnectWallet={() => setWalletOpen(true)}
@@ -150,8 +168,13 @@ function AppShellContent() {
           unreadCount={unreadCount}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F5FA] pb-16 md:rounded-r-[1.9rem] md:pb-0">
-          <PageTransition viewKey={view}>
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F5FA] pb-[calc(4rem+env(safe-area-inset-bottom))] md:rounded-r-[1.9rem] md:pb-0">
+          {chatVisited && (
+            <div hidden={view !== "chat"} className={view === "chat" ? "flex h-full min-h-0 flex-1 flex-col" : "hidden"}>
+              <AIAgentPanel onRequestWallet={() => setWalletOpen(true)} composerDraft={composerDraft} />
+            </div>
+          )}
+          {view !== "chat" && <PageTransition viewKey={view}>
             {view === "dashboard" ? (
               <CorettaDashboard />
             ) : view === "settings" ? (
@@ -162,10 +185,8 @@ function AppShellContent() {
               <ApprovalsPanel />
             ) : view === "activity" ? (
               <ActivityPanel />
-            ) : (
-              <AIAgentPanel onRequestWallet={() => setWalletOpen(true)} />
-            )}
-          </PageTransition>
+            ) : null}
+          </PageTransition>}
         </main>
       </div>
 

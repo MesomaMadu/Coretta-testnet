@@ -10,7 +10,7 @@ export async function buildLockedPreview(
     ? JSON.stringify(
         partial.batch.map(
           (r) =>
-            `${r.name}:${r.amount}:${r.identityType}:${r.destinationChain ?? ""}:${r.destinationChainLabel ?? ""}`,
+            `${r.name}:${r.amount}:${r.identityType}:${r.destinationChain ?? ""}:${r.destinationChainLabel ?? ""}:${r.quoteToken ?? ""}`,
         ),
       )
     : "";
@@ -34,6 +34,12 @@ export async function buildLockedPreview(
     allocation: partial.allocation ?? "",
     steps: JSON.stringify(partial.steps),
     quotedAt: partial.quotedAt ?? "",
+    swapQuoteToken: partial.swapQuoteToken ?? "",
+    bridgeQuoteToken: partial.bridgeQuoteToken ?? "",
+    sendQuoteToken: partial.sendQuoteToken ?? "",
+    recipientIdentity: partial.recipientIdentity ?? "",
+    minimumReceiveAmount: partial.minimumReceiveAmount ?? "",
+    quoteExpiresAt: partial.quoteExpiresAt ?? "",
   });
   return { ...partial, id, previewHash, createdAt };
 }
@@ -45,7 +51,7 @@ export async function verifyPreviewIntegrity(
     ? JSON.stringify(
         preview.batch.map(
           (r) =>
-            `${r.name}:${r.amount}:${r.identityType}:${r.destinationChain ?? ""}:${r.destinationChainLabel ?? ""}`,
+            `${r.name}:${r.amount}:${r.identityType}:${r.destinationChain ?? ""}:${r.destinationChainLabel ?? ""}:${r.quoteToken ?? ""}`,
         ),
       )
     : "";
@@ -69,6 +75,12 @@ export async function verifyPreviewIntegrity(
     allocation: preview.allocation ?? "",
     steps: JSON.stringify(preview.steps),
     quotedAt: preview.quotedAt ?? "",
+    swapQuoteToken: preview.swapQuoteToken ?? "",
+    bridgeQuoteToken: preview.bridgeQuoteToken ?? "",
+    sendQuoteToken: preview.sendQuoteToken ?? "",
+    recipientIdentity: preview.recipientIdentity ?? "",
+    minimumReceiveAmount: preview.minimumReceiveAmount ?? "",
+    quoteExpiresAt: preview.quoteExpiresAt ?? "",
   });
   return current === preview.previewHash;
 }

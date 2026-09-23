@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Wallet } from "lucide-react";
-import { apiFetch, getApiToken } from "@/lib/api";
+import { getApiToken } from "@/lib/api";
 import { readContract } from "viem/actions";
 import { createPublicClient, http, formatUnits, type Address } from "viem";
 import { useAccount } from "wagmi";
@@ -42,71 +42,51 @@ export function useWalletBalances() {
   const [eurc, setEurc] = useState<string | null>(null);
   const [smartAddress, setSmartAddress] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [balanceOwner, setBalanceOwner] = useState<string | null>(null);
+  const requestSequence = useRef(0);
+  const owner = smartWalletAddress?.toLowerCase() ?? null;
 
   const clear = useCallback(() => {
     setUsdc(null);
     setEurc(null);
     setSmartAddress(null);
     setUpdatedAt(null);
+    setBalanceOwner(null);
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!emailOnlyMode && (!isConnected || !address)) {
-      clear();
-      return;
-    }
-
-    let sca: Address | null = smartWalletAddress as Address | null;
-    if (sca) setSmartAddress(sca);
+    const sequence = ++requestSequence.current;
     const token = getApiToken();
-    if (token) {
-      try {
-        const me = await apiFetch<{
-          walletAddress?: string;
-          balanceUsdc?: string;
-        }>("/v1/me");
-        if (me.walletAddress) {
-          sca = me.walletAddress as Address;
-          setSmartAddress(me.walletAddress);
-        }
-      } catch {
-        /* fall through — still try on-chain with EOA */
-      }
-    }
-
-    const holder = sca ?? (address as Address | undefined);
-    if (!holder) {
+    if (!smartWalletAddress || !token || (!emailOnlyMode && (!isConnected || !address))) {
       clear();
       return;
     }
 
-    try {
-      const [usdcBal, eurcBal] = await Promise.all([
-        readTokenBalance(USDC_ADDRESS, holder),
-        readTokenBalance(EURC_ADDRESS, holder),
-      ]);
-      setUsdc(usdcBal);
-      setEurc(eurcBal);
-      if (!sca) setSmartAddress(holder);
-      setUpdatedAt(Date.now());
-    } catch {
-      setUsdc(null);
-      setEurc(null);
-    }
+    const holder = smartWalletAddress as Address;
+    const [usdcBal, eurcBal] = await Promise.allSettled([
+      readTokenBalance(USDC_ADDRESS, holder),
+      readTokenBalance(EURC_ADDRESS, holder),
+    ]);
+    if (sequence !== requestSequence.current || token !== getApiToken()) return;
+    setUsdc(usdcBal.status === "fulfilled" ? usdcBal.value : null);
+    setEurc(eurcBal.status === "fulfilled" ? eurcBal.value : null);
+    setSmartAddress(holder);
+    setBalanceOwner(holder.toLowerCase());
+    setUpdatedAt(usdcBal.status === "fulfilled" || eurcBal.status === "fulfilled" ? Date.now() : null);
   }, [address, isConnected, emailOnlyMode, smartWalletAddress, clear]);
 
   useEffect(() => {
     void refresh();
     if (!emailOnlyMode && (!isConnected || !address)) return;
     const id = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(id);
+    return () => { window.clearInterval(id); requestSequence.current++; };
   }, [refresh, isConnected, address, emailOnlyMode]);
 
   return {
-    usdc,
-    eurc,
-    smartAddress,
-    updatedAt,
+    usdc: owner && balanceOwner === owner ? usdc : null,
+    eurc: owner && balanceOwner === owner ? eurc : null,
+    smartAddress: owner && balanceOwner === owner ? smartAddress : null,
+    updatedAt: owner && balanceOwner === owner ? updatedAt : null,
     refresh,
     isConnected: emailOnlyMode || isConnected,
   };
@@ -138,20 +118,8 @@ export function SmartWalletBalanceBubble({
 
   if (!isConnected) return null;
 
-  const usdcDisplay = usdc ?? "—";
-  const eurcDisplay = eurc ?? "—";
-  const total =
-    usdc != null || eurc != null
-      ? (Number.parseFloat(usdc ?? "0") || 0) +
-        (Number.parseFloat(eurc ?? "0") || 0)
-      : null;
-  const totalDisplay =
-    total == null
-      ? "—"
-      : total.toLocaleString(undefined, {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 6,
-        });
+  const usdcDisplay = usdc ?? "Unavailable";
+  const eurcDisplay = eurc ?? "Unavailable";
 
   return (
     <div ref={rootRef} className={cn("relative inline-flex", className)}>
@@ -174,7 +142,7 @@ export function SmartWalletBalanceBubble({
             Smart wallet
           </p>
           <p className="mt-1 text-sm font-semibold text-black">
-            Total balance: {totalDisplay}
+            Arc balances
           </p>
           {smartAddress && (
             <p className="mt-2 break-all font-mono text-[10px] text-black/55">

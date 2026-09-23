@@ -12,6 +12,7 @@ export type AllowedAction =
 export type RecipientIdentityType = "name" | "email" | "address";
 
 export interface BatchRecipient {
+  quoteToken?: string;
   name: string;
   amount: string;
   identityType: RecipientIdentityType;
@@ -30,6 +31,12 @@ export interface TransactionPreview {
   receiveAmount?: string;
   quoteStatus?: "loading" | "ready";
   quotedAt?: string;
+  swapQuoteToken?: string;
+  bridgeQuoteToken?: string;
+  sendQuoteToken?: string;
+  recipientIdentity?: string;
+  quoteExpiresAt?: string;
+  minimumReceiveAmount?: string;
   /** Quote output must be divided across the batch before the preview is locked. */
   allocation?:
     | "equal-output"
@@ -39,11 +46,11 @@ export interface TransactionPreview {
     | "percentage"
     | "random";
   swapRoute?: string;
-  sponsorship: "sponsored" | "user-paid";
-  /** Only populated and displayed when sponsorship is disabled. */
+  sponsorship: "sponsored" | "user-paid" | "unknown";
+  /** Display verified estimates independently of sponsorship status. */
   transactionFee?: string;
   network: string;
-  sourceChain?: "Arc_Testnet";
+  sourceChain?: import("@coretta/shared").CctpEvmTestnetChainId;
   destinationChain?: import("@coretta/shared").CctpEvmTestnetChainId;
   destinationChainLabel?: string;
   bridgeOperationId?: string;
@@ -97,6 +104,8 @@ export type ParseResult =
       message: string;
       requiresClarification?: boolean;
       draft?: TransactionDraft;
+      /** Independent user-authored requests, not execution steps or approved transactions. */
+      instructions?: string[];
     };
 
 export type TransactionDraft = Omit<

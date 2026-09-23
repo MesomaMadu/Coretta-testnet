@@ -13,6 +13,7 @@ import { LOCALES } from "@/lib/i18n/translations";
 import { AGENT_NAME } from "@/lib/brand";
 import { Button } from "@/components/ui/button";
 import DamianMemorySettings from "./DamianMemorySettings";
+import PaymentControlsPanel from "./PaymentControlsPanel";
 import { fadeUpItem, staggerContainer } from "@/lib/motion";
 import {
   getDeveloperDiagnosticsEnabled,
@@ -45,7 +46,12 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
     isBoundMismatch,
     requiresWalletSignature,
   } = useWalletSession();
-  const [activeTab, setActiveTab] = useState<"general" | "networks">("general");
+  const [activeTab, setActiveTab] = useState<"general" | "networks" | "payments">("general");
+  useEffect(() => {
+    const openPayments = () => { if (/^#(?:request=[A-Za-z0-9_-]{43}|payments=guard)$/.test(window.location.hash)) setActiveTab("payments"); };
+    openPayments(); window.addEventListener("hashchange", openPayments);
+    return () => window.removeEventListener("hashchange", openPayments);
+  }, []);
   const [nickname, setNickname] = useState(profile.preferredName);
   const [editingName, setEditingName] = useState(!profile.preferredName);
   const [nameSavePending, setNameSavePending] = useState(false);
@@ -54,7 +60,6 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
   const [emailLogoutError, setEmailLogoutError] = useState<string | null>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
-  const [feeAssetPref, setFeeAssetPref] = useState("usdc");
   const [advancedShowRoutes, setAdvancedShowRoutes] = useState(true);
   const [advancedShowBundler, setAdvancedShowBundler] = useState(false);
   const [advancedShowUsage, setAdvancedShowUsage] = useState(true);
@@ -178,20 +183,21 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
           >
             Networks
           </button>
+          <button type="button" onClick={() => setActiveTab("payments")} className={`min-h-11 rounded-full px-3 py-1.5 text-xs font-medium ${activeTab === "payments" ? "bg-black text-white" : "text-black/60 hover:bg-black/5"}`}>Payments</button>
         </div>
       </motion.header>
 
       <div className="mx-auto w-full max-w-xl space-y-5">
-        {activeTab === "networks" ? (
+        {activeTab === "payments" ? <PaymentControlsPanel /> : activeTab === "networks" ? (
           <>
             <SettingsCard title="Supported Networks" variants={fadeUpItem}>
               <div className="space-y-5 text-sm text-black/80">
                 <p className="text-xs leading-5 text-black/55">
-                  Arc Testnet is the source. Every network below supports USDC bridging from Arc.
+                  Bridge USDC from any supported Coretta smart-wallet network to a different supported destination. The live quote verifies each route.
                 </p>
                 <NetworkSupportGroup
                   title="Coretta smart wallet"
-                  description="Circle can create your Coretta smart wallet on these networks. You can say “my wallet” in Damian."
+                  description="These networks support Coretta smart wallets as sources and destinations. Bridges use your smart wallet by default."
                   networks={CCTP_EVM_TESTNET_DESTINATIONS.filter((network) =>
                     supportsCctpScaDestination(network.id),
                   ).map((network) => network.label)}
@@ -206,26 +212,12 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
               </div>
             </SettingsCard>
 
-            <SettingsCard title="Fee Asset Preference" variants={fadeUpItem}>
-              <div className="space-y-2 text-sm text-black/80">
-                {[
-                  { id: "usdc", label: "USDC network fees (Circle Paymaster)" },
-                  { id: "eurc", label: "EURC" },
-                  { id: "auto", label: "Automatic" },
-                ].map((item) => (
-                  <label key={item.id} className="flex cursor-pointer items-center gap-3 py-1">
-                    <input
-                      type="radio"
-                      name="feeAsset"
-                      value={item.id}
-                      checked={feeAssetPref === item.id}
-                      onChange={(e) => setFeeAssetPref(e.target.value)}
-                      className="accent-black"
-                    />
-                    <span className="text-black/80">{item.label}</span>
-                  </label>
-                ))}
-              </div>
+            <SettingsCard title="Transaction fees" variants={fadeUpItem}>
+              <p className="text-sm leading-6 text-black/70">
+                Fees depend on the network and route. Review the fee asset and estimate before confirming.
+                Coretta doesn't currently offer a choice of fee token. EURC fee payment and gas sponsorship
+                aren't guaranteed by your account settings.
+              </p>
             </SettingsCard>
 
             <SettingsCard title="Advanced Mode" variants={fadeUpItem}>
@@ -427,6 +419,7 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
             <SettingsCard title={t("language")} variants={fadeUpItem}>
               <select
                 value={locale}
+                aria-label={t("language")}
                 onChange={(e) => setLocale(e.target.value as typeof locale)}
                 className="w-full rounded-xl border border-black/10 bg-[#F5F5F5] px-3 py-2.5 text-sm text-black outline-none focus:border-black/30"
               >

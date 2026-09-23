@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { type Locale, type TranslationKey, t as translate } from "./translations";
+import { type Locale, type TranslationKey, isLocale, localeDirection, t as translate } from "./translations";
 
 const STORAGE_KEY = "coretta_locale";
 
@@ -26,6 +26,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
+    document.documentElement.lang = locale;
+    document.documentElement.dir = localeDirection(locale);
+  }, [locale]);
+
+  useEffect(() => {
     try {
       let stored = localStorage.getItem(STORAGE_KEY) as Locale | null;
       if (!stored) {
@@ -35,7 +40,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
           localStorage.setItem(STORAGE_KEY, legacy);
         }
       }
-      if (stored && ["en", "es", "fr", "hi", "zh", "ja"].includes(stored)) {
+      if (isLocale(stored)) {
         setLocaleState(stored);
       }
     } catch {
@@ -45,6 +50,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setLocale = useCallback((l: Locale) => {
+    if (!isLocale(l)) return;
     setLocaleState(l);
     try {
       localStorage.setItem(STORAGE_KEY, l);

@@ -32,13 +32,21 @@ import {
   type RemitTarget,
 } from "@/lib/agent/remit-targets";
 import { Button } from "@/components/ui/button";
+import { isUnconfirmedPayment } from "@/lib/agent/payment-outcome";
 
 interface Props {
   onRequestWallet: () => void;
+  composerDraft?: { id: number; text: string } | null;
 }
 
-export default function AIAgentPanel({ onRequestWallet }: Props) {
+export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) {
   const [input, setInput] = useState("");
+  useEffect(() => { if (composerDraft) setInput(composerDraft.text); }, [composerDraft]);
+  useEffect(() => {
+    const clearDraft = () => setInput("");
+    window.addEventListener("coretta-api-session-updated", clearDraft);
+    return () => window.removeEventListener("coretta-api-session-updated", clearDraft);
+  }, []);
   const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<TransactionRecord | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -321,6 +329,60 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
 
     markExecuting();
 
+    if ((preview.action === "sendUSDC" || preview.action === "sendEURC") && preview.sourceChain && preview.sourceChain !== "Arc_Testnet") {
+      let submitted = false;
+      try {
+        if (!preview.sendQuoteToken || preview.batch?.length) throw new Error("A fresh, single-recipient network send preview is required.");
+        let authorization: { message: string; signature: string } | undefined;
+        if (needsWalletSignature) {
+          if (!address) throw new Error("Connect your linked wallet to confirm.");
+          const message = buildTransactionAuthorizationMessage({ address, chainId: ARC_TESTNET_CHAIN_ID,
+            intent: { action: "network_send", quoteToken: preview.sendQuoteToken, nonce: crypto.randomUUID() } });
+          authorization = { message, signature: await signMessageAsync({ message }) };
+        }
+        submitted = true;
+        const result = await apiFetch<{ operationId: string; status: string; txHash?: string }>("/v1/sends/pay", {
+          method: "POST", body: JSON.stringify({ chain: preview.sourceChain, asset: preview.asset, amount: preview.amount,
+            recipient: preview.recipientIdentity ?? preview.recipient, quoteToken: preview.sendQuoteToken, authorization }),
+        });
+        const record = { ...pendingRecord, transferId: result.operationId, operationKind: "send" as const };
+        if (result.status === "COMPLETE") {
+          updateTxCard({ ...record, status: "settled", txHash: result.txHash });
+          pushActivity(activityBase, { status: "settled", txHash: result.txHash });
+          completeExecution(result.txHash, txId);
+        } else {
+          updateTxCard({ ...record, pendingReason: `Payment ${result.operationId} is ${result.status.toLowerCase()}. Check its receipt before sending again.` });
+          completeExecution(undefined, undefined, { outcome: "pending" });
+          void (async () => {
+            for (let attempt = 0; attempt < 30; attempt++) {
+              await new Promise((resolve) => setTimeout(resolve, 4000));
+              if (getApiToken() !== token) return;
+              try {
+                const status = await apiFetch<{ status: string; txHash?: string }>(`/v1/sends/${result.operationId}`);
+                if (getApiToken() !== token) return;
+                if (status.status !== "COMPLETE" && status.status !== "FAILED") continue;
+                const lifecycle = status.status === "COMPLETE" ? "settled" as const : "failed" as const;
+                updateTxCard({ ...record, status: lifecycle, txHash: status.txHash });
+                pushActivity(activityBase, { status: lifecycle, txHash: status.txHash });
+                notifyUsageRefresh();
+                return;
+              } catch { /* A read failure must not retry the payment. */ }
+            }
+          })();
+        }
+      } catch (error) {
+        const reason = humanizeTxFailure(error);
+        if (submitted) {
+          updateTxCard({ ...pendingRecord, pendingReason: `${reason} Settlement hasn't been confirmed. Check Receipts before sending again.` });
+          completeExecution(undefined, undefined, { outcome: "pending" });
+        } else {
+          failExecution(txId, reason);
+          pushActivity(activityBase, { status: "failed", failureReason: reason });
+        }
+      }
+      return;
+    }
+
     if (isSwapBridge) {
       if (!preview.destinationChain || preview.receiveAsset !== "USDC" || !preview.totalAmount || !/^0x[a-fA-F0-9]{40}$/.test(preview.recipient)) {
         const reason = "A swap and bridge plan needs an output asset, bridge amount, supported destination chain, and full EVM recipient address.";
@@ -332,7 +394,7 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
       const tokenIn = preview.asset as "USDC" | "EURC";
       const tokenOut = preview.receiveAsset;
       const idempotencyKey = crypto.randomUUID();
-      let swapResult: { ok: boolean; txHash?: string; explorerUrl?: string; amountOut?: string } | undefined;
+      let swapResult: { ok: boolean; code?: string; message?: string; txHash?: string; explorerUrl?: string; amountOut?: string } | undefined;
       try {
         let authorization: { message: string; signature: string } | undefined;
         if (needsWalletSignature) {
@@ -345,7 +407,7 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
               tokenIn,
               tokenOut: "USDC",
               amountIn: preview.amount,
-              sourceChain: "Arc_Testnet",
+              sourceChain: preview.sourceChain ?? "Arc_Testnet",
               destinationChain: preview.destinationChain,
               recipientAddress: preview.recipient,
               bridgeAmount: preview.totalAmount,
@@ -358,11 +420,19 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
           authorization = { message, signature };
         }
 
-        swapResult = await apiFetch<{ ok: boolean; txHash?: string; explorerUrl?: string; amountOut?: string }>("/v1/swap", {
+        swapResult = await apiFetch<{ ok: boolean; code?: string; message?: string; txHash?: string; explorerUrl?: string; amountOut?: string }>("/v1/swap", {
           method: "POST",
-          body: JSON.stringify({ tokenIn, tokenOut, amountIn: preview.amount, ...(authorization ? { authorization } : {}) }),
+          body: JSON.stringify({ tokenIn, tokenOut, amountIn: preview.amount, quoteToken: preview.swapQuoteToken,
+            idempotencyKey: `${preview.id}:swap`, ...(authorization ? { authorization } : {}) }),
         });
-        if (!swapResult.ok) throw new Error("The swap did not complete.");
+        if (isUnconfirmedPayment(swapResult)) {
+          updateTxCard({ ...pendingRecord, status: "pending", operationKind: "swap_and_bridge", txHash: swapResult.txHash,
+            pendingReason: swapResult.message ?? "Swap settlement is unconfirmed. The bridge hasn't been submitted." });
+          pushActivity(activityBase, { status: "pending", txHash: swapResult.txHash });
+          completeExecution(undefined, txId, { outcome: "pending" });
+          return;
+        }
+        if (!swapResult.ok) throw new Error(swapResult.message ?? "The swap did not complete.");
 
         updateTxCard({
           ...pendingRecord,
@@ -387,16 +457,18 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
         }>("/v1/bridge", {
           method: "POST",
           body: JSON.stringify({
+            sourceChain: preview.sourceChain ?? "Arc_Testnet",
             destinationChain: preview.destinationChain,
             recipientAddress: preview.recipient,
             amount: preview.totalAmount,
             idempotencyKey,
+            quoteToken: preview.bridgeQuoteToken,
             ...(authorization ? { authorization } : {}),
           }),
         });
 
         const txHash = bridge.destinationTxHash ?? bridge.sourceTxHash;
-        if (!bridge.ok || bridge.state === "error") {
+        if (!isUnconfirmedPayment(bridge) && (!bridge.ok || bridge.state === "error")) {
           throw new Error(bridge.failureReason ?? "The swap settled, but the CCTP transfer did not complete.");
         }
         const status = bridge.state === "success" ? "settled" : "pending";
@@ -420,19 +492,20 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
           ? (error.details as { operationId?: string; recoverable?: boolean; sourceTxHash?: string; destinationTxHash?: string; failureReason?: string; message?: string })
           : null;
         const underlying = details?.failureReason ?? details?.message ?? humanizeTxFailure(error);
-        const reason = swapResult ? `The swap settled, but the CCTP transfer did not complete. ${underlying}` : underlying;
+        const reason = swapResult?.ok ? `The swap settled, but the CCTP transfer did not complete. ${underlying}` : underlying;
         const txHash = details?.destinationTxHash ?? details?.sourceTxHash ?? swapResult?.txHash;
-        failExecution(txId, reason, txHash, swapResult ? {
+        failExecution(txId, reason, txHash, swapResult?.ok ? {
           bridgeOperationId: details?.recoverable && details.operationId ? details.operationId : undefined,
           bridgeOnly: true,
         } : undefined);
-        pushActivity(activityBase, { status: swapResult ? "partial" : "failed", txHash, failureReason: reason });
+        pushActivity(activityBase, { status: swapResult?.ok ? "partial" : "failed", txHash, failureReason: reason });
         return;
       }
     }
 
     if (isBridge) {
       const bridgeBatch = (preview.batch ?? []).map((recipient) => ({
+        quoteToken: recipient.quoteToken,
         recipientAddress: recipient.name,
         amount: recipient.amount,
         destinationChain:
@@ -589,7 +662,7 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
               chainId: chainId ?? ARC_TESTNET_CHAIN_ID,
               intent: {
                 action: "bridge_batch",
-                sourceChain: "Arc_Testnet",
+                sourceChain: preview.sourceChain ?? "Arc_Testnet",
                 destinationChain: preview.destinationChain,
                 recipients: bridgeBatch,
                 idempotencyKey,
@@ -613,6 +686,7 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
           }>("/v1/bridge/batches", {
             method: "POST",
             body: JSON.stringify({
+              sourceChain: preview.sourceChain ?? "Arc_Testnet",
               destinationChain: preview.destinationChain,
               recipients: bridgeBatch,
               idempotencyKey,
@@ -730,7 +804,7 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
                 }
               : {
                   action: "bridge",
-                  sourceChain: "Arc_Testnet",
+                  sourceChain: preview.sourceChain ?? "Arc_Testnet",
                   destinationChain: preview.destinationChain,
                   recipientAddress: preview.recipient,
                   amount: preview.amount,
@@ -761,10 +835,12 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
               preview.bridgeOperationId
                 ? { ...(authorization ? { authorization } : {}) }
                 : {
+                    sourceChain: preview.sourceChain ?? "Arc_Testnet",
                     destinationChain: preview.destinationChain,
                     recipientAddress: preview.recipient,
                     amount: preview.amount,
                     idempotencyKey,
+                    quoteToken: preview.bridgeQuoteToken,
                     ...(authorization ? { authorization } : {}),
                   },
             ),
@@ -772,6 +848,13 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
         );
 
         const txHash = response.destinationTxHash ?? response.sourceTxHash;
+        if (isUnconfirmedPayment(response)) {
+          updateTxCard({ ...pendingRecord, status: "pending", txHash, transferId: response.operationId,
+            operationKind: "bridge", pendingReason: "Settlement is unconfirmed. Check the receipt before submitting another payment." });
+          pushActivity(activityBase, { status: "pending", txHash, explorerUrl: response.explorerUrl });
+          completeExecution(undefined, txId, { outcome: "pending" });
+          return;
+        }
         if (!response.ok || response.state === "error") {
           const reason = response.failureReason ?? "The CCTP transfer didn't complete.";
           failExecution(
@@ -875,10 +958,19 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
             tokenIn,
             tokenOut,
             amountIn: preview.amount,
+            quoteToken: preview.swapQuoteToken,
+            idempotencyKey: `${preview.id}:swap`,
             ...(authorization ? { authorization } : {}),
           }),
         });
 
+        if (isUnconfirmedPayment(res)) {
+          updateTxCard({ ...pendingRecord, status: "pending", txHash: res.txHash, operationKind: "swap",
+            pendingReason: res.message ?? "Settlement is unconfirmed. Check the receipt before another payment." });
+          pushActivity(activityBase, { status: "pending", txHash: res.txHash });
+          completeExecution(undefined, txId, { outcome: "pending" });
+          return;
+        }
         if (!res.ok) {
           const reason = res.message ?? res.code ?? "Swap failed";
           failExecution(txId, reason);
@@ -908,6 +1000,13 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
         notifyUsageRefresh();
         return;
       } catch (err) {
+        if (isUnconfirmedPayment(err instanceof ApiError ? err : null) || err instanceof TypeError) {
+          updateTxCard({ ...pendingRecord, status: "pending", operationKind: "swap",
+            pendingReason: "The submission outcome is unconfirmed. Check receipts before submitting a replacement." });
+          pushActivity(activityBase, { status: "pending" });
+          completeExecution(undefined, txId, { outcome: "pending" });
+          return;
+        }
         const reason = humanizeTxFailure(err);
         failExecution(txId, reason);
         pushActivity(activityBase, { status: "failed", failureReason: reason });
@@ -977,7 +1076,9 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
           authorization = { message, signature };
         }
         const response = await apiFetch<{
-          ok: true;
+          ok: boolean;
+          code?: string;
+          message?: string;
           swap: { txHash?: string; explorerUrl?: string; amountOut?: string };
           remittances: Array<{
             transferId: string | null;
@@ -994,10 +1095,18 @@ export default function AIAgentPanel({ onRequestWallet }: Props) {
             tokenOut,
             amountIn: preview.amount,
             requests: authorizedTargets.map(({ request }) => request),
+            quoteToken: preview.swapQuoteToken,
             ...(authorization ? { authorization } : {}),
           }),
         });
 
+        if (isUnconfirmedPayment(response)) {
+          updateTxCard({ ...pendingRecord, status: "pending", operationKind: "swap_and_send",
+            pendingReason: response.message ?? "Swap settlement is unconfirmed. Payment legs haven't been submitted." });
+          pushActivity(activityBase, { status: "pending" });
+          completeExecution(undefined, txId, { outcome: "pending" });
+          return;
+        }
         let pendingCount = 0;
         let failedCount = 0;
         let settledCount = 0;

@@ -1,14 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, apiFetch, getApiToken } from "@/lib/api";
-
-interface PreferredNameServerState {
-  preferredName: string;
-  preferredNameUpdatedAt: string | null;
-  nextPreferredNameEditAt: string | null;
-  canEditPreferredName: boolean;
-}
+import { apiFetch, getApiToken } from "@/lib/api";
+import { savePreferredName, syncPreferredName, type PreferredNameServerState } from "@/lib/profile-client";
 
 export interface UserProfile {
   preferredName: string;
@@ -37,33 +31,6 @@ const DEFAULT: UserProfile = {
   walletTutorialComplete: false,
 };
 
-let preferredNameSync: Promise<PreferredNameServerState | null> | null = null;
-
-function wait(milliseconds: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
-
-async function savePreferredName(preferredName: string) {
-  const delays = [0, 500, 1_200];
-  let lastError: unknown;
-  for (const delay of delays) {
-    if (delay) await wait(delay);
-    try {
-      return await apiFetch<PreferredNameServerState>("/v1/me/profile", {
-        method: "PATCH",
-        body: JSON.stringify({ preferredName }),
-      });
-    } catch (error) {
-      lastError = error;
-      if (error instanceof ApiError && error.status < 500) throw error;
-    }
-  }
-  if (lastError instanceof ApiError) throw lastError;
-  throw new Error(
-    "Coretta could not reach its account database. Please retry in a moment.",
-  );
-}
-
 function toLocalPreferredNameState(state: PreferredNameServerState) {
   return {
     preferredName: state.preferredName,
@@ -75,23 +42,6 @@ function toLocalPreferredNameState(state: PreferredNameServerState) {
       : null,
     canEditPreferredName: state.canEditPreferredName,
   };
-}
-
-function syncPreferredName(localName: string) {
-  if (preferredNameSync) return preferredNameSync;
-  preferredNameSync = (async () => {
-    if (!getApiToken()) return null;
-    const server = await apiFetch<PreferredNameServerState>("/v1/me/profile");
-    if (server.preferredName || !localName.trim()) return server;
-
-    return apiFetch<PreferredNameServerState>("/v1/me/profile", {
-      method: "PATCH",
-      body: JSON.stringify({ preferredName: localName.trim() }),
-    });
-  })().finally(() => {
-    preferredNameSync = null;
-  });
-  return preferredNameSync;
 }
 
 function load(): UserProfile {
@@ -144,10 +94,17 @@ export function useProfile() {
     };
     window.addEventListener("coretta-profile-updated", onProfileUpdated);
 
+    let mounted = true;
+    let profileToken = getApiToken();
     const refreshPreferredName = async () => {
+      const token = getApiToken();
+      if (profileToken !== token) {
+        profileToken = token;
+        update({ preferredName: "", preferredNameUpdatedAt: null, nextPreferredNameEditAt: null, canEditPreferredName: true });
+      }
       try {
-        const state = await syncPreferredName(profileRef.current.preferredName);
-        if (state) update(toLocalPreferredNameState(state));
+        const state = await syncPreferredName();
+        if (state && mounted && getApiToken() === token) update(toLocalPreferredNameState(state));
       } catch {
         /* Keep the last locally known state while the API is unavailable. */
       }
@@ -157,6 +114,7 @@ export function useProfile() {
     void refreshPreferredName();
 
     return () => {
+      mounted = false;
       window.removeEventListener("coretta-profile-updated", onProfileUpdated);
       window.removeEventListener("coretta-api-session-updated", refreshPreferredName);
     };
@@ -169,6 +127,7 @@ export function useProfile() {
       if (!getApiToken()) {
         throw new Error("Sign in or connect your wallet before saving a preferred name.");
       }
+      const token = getApiToken();
 
       try {
         const state = await savePreferredName(preferredName);
@@ -179,9 +138,10 @@ export function useProfile() {
         });
         return state;
       } catch (error) {
+        if (getApiToken() !== token) throw error;
         try {
           const current = await apiFetch<PreferredNameServerState>("/v1/me/profile");
-          update(toLocalPreferredNameState(current));
+          if (getApiToken() === token) update(toLocalPreferredNameState(current));
         } catch {
           /* Preserve the original save error. */
         }

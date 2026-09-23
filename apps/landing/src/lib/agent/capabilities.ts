@@ -13,11 +13,12 @@ export type DamianBridgeDestination = {
 };
 
 export function isDamianRouteQuestion(input: string): boolean {
-  return ROUTE_WORDS.test(input.trim());
+  return !/\bbalances?\b/i.test(input) && ROUTE_WORDS.test(input.trim());
 }
 
 export function formatDamianRouteAnswer(
   destinations: DamianBridgeDestination[],
+  sources: DamianBridgeDestination[] = [],
 ): string {
   if (destinations.length === 0) {
     return [
@@ -37,10 +38,11 @@ export function formatDamianRouteAnswer(
     "",
     "CCTP destinations for USDC",
     ...labels.map((label, index) => `${index + 1}. ${label}`),
+    ...(sources.length ? ["", `Source networks: ${sources.map((source) => source.label).join(", ")}. Choose a different destination. Bridges default to your Coretta smart wallet.`] : []),
     "",
     "Limits",
     "1. One locked plan can contain up to 20 transfers across supported chains.",
-    "2. CCTP bridges USDC only.",
+    "2. Coretta's installed CCTP bridge supports USDC only. Arc EURC bridging isn't enabled.",
     "3. Every bridge requires your confirmation.",
   ].join("\n");
 }
@@ -48,6 +50,8 @@ export function formatDamianRouteAnswer(
 /** Read-only product questions never become transaction intents. */
 export function answerDamianProductQuestion(input: string): string | null {
   const text = input.trim();
+  // A supported-chain balance request needs live account data, not the route list.
+  if (/\bbalances?\b/i.test(text)) return null;
   if (GREETING_WORDS.test(text)) {
     return "Hi, I'm Damian. What are we working on today?";
   }
@@ -69,11 +73,11 @@ export function answerDamianProductQuestion(input: string): string | null {
   if (CAPABILITY_WORDS.test(text) || HELP_REQUEST.test(text)) {
     return [
       "I can help with these tasks:",
-      "1. Check USDC and EURC balances.",
-      "2. Prepare sends and swaps on Arc Testnet.",
+      "1. Check Arc USDC and EURC balances, plus detailed USDC balances across CCTP-supported chains.",
+      "2. Prepare USDC sends across supported managed-wallet networks, plus EURC sends and swaps on Arc.",
       "3. Bridge USDC across supported CCTP chains.",
       "4. Split one plan into as many as 20 transfers.",
-      "5. Find transaction details and use saved recipients.",
+      "5. Find transaction details, use saved recipients, and look up verified Coretta email wallets without creating an account.",
       "6. Explain routes, limits, and incoming Coretta requests.",
       "",
       "Money moves only after you review and confirm a locked preview.",

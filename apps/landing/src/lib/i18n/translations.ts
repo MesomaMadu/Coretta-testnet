@@ -1,4 +1,6 @@
-export type Locale = "en" | "es" | "fr" | "hi" | "zh" | "ja";
+import { ADDITIONAL_TRANSLATIONS } from "./additional-translations";
+
+export type Locale = "en" | "es" | "fr" | "hi" | "zh" | "ja" | keyof typeof ADDITIONAL_TRANSLATIONS;
 
 export const LOCALES: { code: Locale; label: string }[] = [
   { code: "en", label: "English" },
@@ -7,7 +9,35 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "hi", label: "हिन्दी" },
   { code: "zh", label: "中文" },
   { code: "ja", label: "日本語" },
+  { code: "yo", label: "Yorùbá" },
+  { code: "ig", label: "Igbo" },
+  { code: "ha", label: "Hausa" },
+  { code: "pcm", label: "Naijá (Nigerian Pidgin)" },
+  { code: "sw", label: "Kiswahili" },
+  { code: "ar", label: "العربية" },
+  { code: "pt", label: "Português" },
+  { code: "de", label: "Deutsch" },
+  { code: "it", label: "Italiano" },
+  { code: "nl", label: "Nederlands" },
+  { code: "tr", label: "Türkçe" },
+  { code: "ko", label: "한국어" },
+  { code: "id", label: "Bahasa Indonesia" },
+  { code: "vi", label: "Tiếng Việt" },
+  { code: "th", label: "ไทย" },
+  { code: "bn", label: "বাংলা" },
+  { code: "ur", label: "اردو" },
+  { code: "ru", label: "Русский" },
+  { code: "uk", label: "Українська" },
+  { code: "am", label: "አማርኛ" },
 ];
+
+export function isLocale(value: unknown): value is Locale {
+  return typeof value === "string" && LOCALES.some((locale) => locale.code === value);
+}
+
+export function localeDirection(locale: Locale): "ltr" | "rtl" {
+  return locale === "ar" || locale === "ur" ? "rtl" : "ltr";
+}
 
 export type TranslationKey =
   | "welcome"
@@ -28,6 +58,7 @@ export type TranslationKey =
   | "identity";
 
 const T: Record<Locale, Record<TranslationKey, string>> = {
+  ...ADDITIONAL_TRANSLATIONS,
   en: {
     welcome: "Welcome to Coretta 👋",
     askName: "What would you like me to call you?",
@@ -143,10 +174,10 @@ export function t(
   key: TranslationKey,
   vars?: Record<string, string>,
 ): string {
-  let s = T[locale][key] ?? T.en[key];
+  let s = (T[locale] ?? T.en)[key] ?? T.en[key];
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      s = s.replace(`{${k}}`, v);
+      s = s.replaceAll(`{${k}}`, () => v);
     }
   }
   return s;

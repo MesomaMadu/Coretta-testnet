@@ -1,0 +1,58 @@
+.icon {
+  transform-origin: center;
+}
+
+/* Remount only the clicked icon to replay motion on every activation. */
+@media (prefers-reduced-motion: no-preference) {
+  .icon[data-motion] {
+    animation-duration: 480ms;
+    animation-timing-function: cubic-bezier(0.22, 0.68, 0.3, 1);
+    animation-iteration-count: 1;
+  }
+  .icon[data-motion="dashboard"] { animation-name: dashboard-pop; }
+  .icon[data-motion="chat"] { animation-name: chat-bounce; }
+  .icon[data-motion="approvals"] {
+    animation-name: bell-ring;
+    transform-origin: 50% 15%;
+  }
+  .icon[data-motion="usage"] { animation-name: wallet-tilt; }
+  .icon[data-motion="settings"] { animation-name: gear-turn; }
+  .icon[data-motion="activity"] { animation-name: activity-pulse; }
+}
+
+@keyframes dashboard-pop {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  40% { transform: scale(1.2) rotate(-8deg); }
+  70% { transform: scale(0.96) rotate(3deg); }
+}
+
+@keyframes chat-bounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-3px) scale(1.12); }
+  65% { transform: translateY(1px) scale(0.98); }
+}
+
+@keyframes bell-ring {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(18deg); }
+  40% { transform: rotate(-15deg); }
+  60% { transform: rotate(9deg); }
+  80% { transform: rotate(-4deg); }
+}
+
+@keyframes wallet-tilt {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  35% { transform: translateY(-2px) rotate(-12deg); }
+  70% { transform: translateY(0) rotate(5deg); }
+}
+
+@keyframes gear-turn {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(90deg); }
+}
+
+@keyframes activity-pulse {
+  0%, 50%, 100% { transform: scale(1); }
+  25% { transform: scale(1.2); }
+  75% { transform: scale(1.12); }
+}

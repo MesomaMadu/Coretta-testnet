@@ -1,5 +1,6 @@
 import type { ParseResult, TransactionDraft } from "./types";
 import { validateAmountToken } from "./security";
+import { formatMicro, decimalToMicro } from "./multi-send";
 import {
   accountWalletPlaceholderFromText,
   displayAccountWalletRecipient,
@@ -66,6 +67,17 @@ export function parseTransactionFollowUp(
     : pendingBridgeBatchRecipient
       ? accountBridgeRecipient
     : null;
+  const amountEdit = /^(?:(?:actually|instead|no),?\s+)?(?:make (?:it|that|the amount)|change (?:it|that|the amount) to|use|send|swap|bridge)\s+(\d+(?:\.\d+)?)(?:\s+(USDC|EURC))?(?:\s+instead)?$/i.exec(text);
+  if (amountEdit) {
+    if (!previous) return clarification("Which payment should I change? State its amount, asset, and recipient or destination.");
+    if (previous.bridgeOperationId || previous.bridgeBatchId) return clarification("A submitted bridge's amount can't be edited. Check its receipt before preparing a separate payment.");
+    if (!validateAmountToken(amountEdit[1])) return clarification("Use a positive amount with up to six decimals, within the payment limit.");
+    if (amountEdit[2] && amountEdit[2].toUpperCase() !== previous.asset) return clarification("That also changes the token. Please state the full updated payment so I don't reuse the wrong route.");
+    if (previous.batch?.length) return clarification("Should that be the new batch total or the amount for each recipient?");
+    if (previous.action === "swapAndSend" || previous.action === "swapAndBridge") return clarification("Should that change the swap input or the amount sent afterward?");
+    const amount = formatMicro(decimalToMicro(amountEdit[1])!);
+    return { ok: true, preview: { ...freshDraft(previous), amount } };
+  }
   if (!retry && !equalSplit && !continuePlan && !swapRevision && !bridgeRecipient) return null;
 
   // A complete, standalone swap remains valid without a pending recipient plan.
@@ -78,7 +90,7 @@ export function parseTransactionFollowUp(
     );
   }
 
-  const { receiveAmount: _output, quotedAt: _quotedAt, quoteStatus: _quoteStatus, ...draft } = previous;
+  const draft = freshDraft(previous);
   if (
     bridgeRecipient &&
     (draft.action === "bridgeUSDC" || draft.action === "swapAndBridge")
@@ -204,4 +216,13 @@ export function parseTransactionFollowUp(
       batch: draft.batch?.map((recipient) => ({ ...recipient })),
     },
   };
+}
+
+/** Draft edits invalidate quotes. Recorded bridge identifiers remain available only for recovery. */
+function freshDraft(previous: TransactionDraft): TransactionDraft {
+  const { receiveAmount: _output, quotedAt: _time, quoteStatus: _status,
+    swapQuoteToken: _swapQuote, bridgeQuoteToken: _bridgeQuote, sendQuoteToken: _sendQuote, quoteExpiresAt: _expiry,
+    minimumReceiveAmount: _minimum, estimatedBridgeFee: _bridgeFee, transactionFee: _fee,
+    ...draft } = previous;
+  return { ...draft, batch: draft.batch?.map(({ quoteToken: _quote, ...recipient }) => ({ ...recipient })) };
 }

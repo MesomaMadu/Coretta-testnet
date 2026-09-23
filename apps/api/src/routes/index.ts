@@ -1,7 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { randomUUID } from "node:crypto";
+import { registerPaymentControls } from "./payment-controls.js";
+import { registerNetworkSend } from "./network-send.js";
+import { lookupEmailRecipient, limitRecipientLookup } from "../services/recipient-resolution.js";
+import { assertGuardActive, reservePayments, runGuardedPayment } from "../services/payment-guard.js";
+import { UNKNOWN_EXECUTION_MESSAGE, unknownExecution } from "../lib/execution-outcome.js";
 import { z } from "zod";
-import { prisma } from "@coretta/db";
+import { prisma, runDatabaseRequest, bindDatabaseUser } from "@coretta/db";
 import {
   ARC_EXPLORER,
   DEFAULT_DAILY_SEND_LIMIT_MICRO,
@@ -38,6 +42,7 @@ import { createAuditEvent } from "../services/audit.js";
 import { touchPresence, getActiveCount } from "../services/presence.js";
 import { estimateTokenSwap, executeTokenSwap } from "../services/swap.js";
 import { log } from "../lib/log.js";
+import { isTransientDatabaseError, retryDatabaseOperation } from "../lib/database-errors.js";
 import {
   createConversation,
   createFeedback,
@@ -123,8 +128,11 @@ import {
   estimateCctpBridge,
   estimateCctpBridgeBatch,
   executeCctpBridge,
+  validateCctpQuote,
   getCctpWalletBalances,
   listCctpEvmTestnetDestinations,
+  listCctpSources,
+  isCctpRouteAvailable,
   parseBridgeResult,
   retryCctpBridge,
   serializeBridgeResult,
@@ -141,9 +149,6 @@ const transactionAuthorizationSchema = z.object({
   signature: z.string().regex(/^0x[a-fA-F0-9]+$/).min(100).max(300),
 });
 
-const TRANSIENT_DATABASE_ERROR =
-  /P1001|P1002|P1017|Can't reach database server|connection pool|timed out fetching|ECONNRESET|ETIMEDOUT|ENOTFOUND/i;
-
 const PREFERRED_NAME_EDIT_INTERVAL_MS = 14 * 24 * 60 * 60 * 1000;
 
 const cctpDestinationSchema = z.string().refine(isCctpEvmTestnetChainId, {
@@ -151,17 +156,23 @@ const cctpDestinationSchema = z.string().refine(isCctpEvmTestnetChainId, {
 });
 
 const cctpBridgeRequestSchema = z.object({
+  quoteToken: z.string().max(12_000).optional(),
+  sourceChain: cctpDestinationSchema.default(CCTP_SOURCE_CHAIN),
+  token: z.literal("USDC").default("USDC"),
   destinationChain: cctpDestinationSchema,
   recipientAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
   amount: z.string().regex(/^\d+(?:\.\d{1,6})?$/),
 });
 
 const cctpBridgeBatchRequestSchema = z.object({
+  sourceChain: cctpDestinationSchema.default(CCTP_SOURCE_CHAIN),
+  token: z.literal("USDC").default("USDC"),
   destinationChain: cctpDestinationSchema,
   recipients: z
     .array(
       z.object({
         recipientAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+        quoteToken: z.string().max(12_000).optional(),
         amount: z.string().regex(/^\d+(?:\.\d{1,6})?$/),
         destinationChain: cctpDestinationSchema.optional(),
       }),
@@ -188,10 +199,22 @@ const SMART_WALLET_CCTP_DESTINATION_MESSAGE =
   "Your Coretta smart wallet can receive on Arbitrum Sepolia, Avalanche Fuji, Base Sepolia, Ethereum Sepolia, Monad Testnet, OP Sepolia, Polygon Amoy, and Unichain Sepolia. Use a verified external EVM address for the other supported CCTP destinations.";
 
 type CctpBatchRecipient = {
+  quoteToken?: string;
   recipientAddress: string;
   amount: string;
   destinationChain: (typeof CCTP_EVM_TESTNET_DESTINATIONS)[number]["id"];
 };
+
+async function prepareCctpRecipient(recipientAddress: string, destinationChain: CctpBatchRecipient["destinationChain"]) {
+  const wallet = await prisma.wallet.findFirst({
+    where: { scaAddress: { equals: recipientAddress, mode: "insensitive" } },
+  });
+  if (!wallet || wallet.vendor !== "circle_modular") return;
+  if (!wallet.vendorWalletId || !isCircleScaCctpDestination(destinationChain)) {
+    throw Object.assign(new Error("This Coretta smart wallet can't receive on the selected destination network."), { statusCode: 422, code: "SMART_WALLET_DESTINATION_UNAVAILABLE" });
+  }
+  await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain });
+}
 
 function normalizeCctpBatchRecipients(
   defaultDestination: CctpBatchRecipient["destinationChain"],
@@ -235,8 +258,9 @@ async function refreshBridgeBatchStatus(batchId: string) {
   const pending = operations.filter((operation) => operation.status === "PENDING").length;
   const queued = operations.filter((operation) => operation.status === "QUEUED").length;
   const executing = operations.filter((operation) => operation.status === "EXECUTING").length;
+  const unknown = operations.filter((operation) => operation.status === "UNKNOWN").length;
   const status =
-    complete === operations.length
+    unknown > 0 ? "UNKNOWN" : complete === operations.length
       ? "COMPLETE"
       : failed === operations.length
         ? "FAILED"
@@ -246,7 +270,7 @@ async function refreshBridgeBatchStatus(batchId: string) {
             ? "PENDING"
             : "EXECUTING";
   const failureReason =
-    failed > 0
+    unknown > 0 ? `${unknown} bridge leg outcome(s) are unknown. Don't submit replacements until reconciled.` : failed > 0
       ? `${failed} of ${operations.length} bridge legs failed. Retry only the failed legs.`
       : null;
   await prisma.bridgeBatch.update({
@@ -273,26 +297,6 @@ function preferredNameState(user: {
   };
 }
 
-async function retryDatabaseOperation<T>(operation: () => Promise<T>): Promise<T> {
-  const attempts = 3;
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      return await operation();
-    } catch (error) {
-      lastError = error;
-      const message = error instanceof Error ? error.message : String(error);
-      if (!TRANSIENT_DATABASE_ERROR.test(message) || attempt === attempts - 1) {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** attempt));
-    }
-  }
-
-  throw lastError;
-}
-
 async function readWithinDeadline<T>(
   operation: Promise<T>,
   timeoutMs: number,
@@ -311,6 +315,7 @@ async function readWithinDeadline<T>(
 }
 
 export async function registerRoutes(app: FastifyInstance) {
+  app.addHook("onRequest", (_req, _reply, done) => runDatabaseRequest(done));
   app.get("/health", async () => ({ ok: true, service: "coretta-api" }));
 
   app.get("/health/database", async (_req, reply) => {
@@ -518,7 +523,7 @@ export async function registerRoutes(app: FastifyInstance) {
     let user;
     try {
       user = await retryDatabaseOperation(() =>
-        resolveSession(req.headers.authorization),
+        resolveSession(req.headers.authorization, req.method !== "GET"),
       );
     } catch (error) {
       log.error("database", "Session lookup could not reach the account database", {
@@ -761,6 +766,7 @@ export async function registerRoutes(app: FastifyInstance) {
         resolveSession(req.headers.authorization),
       );
     } catch (error) {
+      if (!isTransientDatabaseError(error)) throw error;
       log.error("database", "Authenticated request could not reach the account database", {
         url: req.url,
         method: req.method,
@@ -775,13 +781,21 @@ export async function registerRoutes(app: FastifyInstance) {
       return reply.code(401).send({ code: "UNAUTHORIZED", message: "Invalid session" });
     }
     req.user = user;
+    bindDatabaseUser(user.id);
+    if (req.method === "POST" && /^\/v1\/(?:bridge|swap|remit|gateway)(?:\/|$)/.test(req.url) && !req.url.includes("estimate")) {
+      await assertGuardActive(user.id);
+    }
   });
+  await registerPaymentControls(app);
+  await registerNetworkSend(app);
 
   app.get("/v1/me", async (req) => {
     const user = req.user!;
     const wallet = user.wallets[0];
     let balanceMicro = 0n;
     let balanceEurcMicro = 0n;
+    let balanceStatus: "ready" | "unavailable" = "unavailable";
+    let balanceUpdatedAt: string | null = null;
     if (wallet) {
       try {
         [balanceMicro, balanceEurcMicro] = await readWithinDeadline(
@@ -791,6 +805,8 @@ export async function registerRoutes(app: FastifyInstance) {
           ]),
           3_500,
         );
+        balanceStatus = "ready";
+        balanceUpdatedAt = new Date().toISOString();
       } catch (error) {
         log.warn("wallet", "Arc balances are temporarily unavailable", {
           message: error instanceof Error ? error.message : "BALANCE_READ_FAILED",
@@ -803,6 +819,8 @@ export async function registerRoutes(app: FastifyInstance) {
       walletAddress: wallet?.scaAddress,
       balanceUsdc: formatMicroToUsdc(balanceMicro),
       balanceEurc: formatMicroToUsdc(balanceEurcMicro),
+      balanceStatus,
+      balanceUpdatedAt,
       balanceMicro: balanceMicro.toString(),
       balanceEurcMicro: balanceEurcMicro.toString(),
       identities: user.identities.map((i) => ({
@@ -1149,6 +1167,12 @@ export async function registerRoutes(app: FastifyInstance) {
       })
       .parse(req.query);
 
+    if (q.type === "email") {
+      limitRecipientLookup(req.user!.id);
+      const result = await lookupEmailRecipient(z.string().email().max(254).parse(q.value));
+      return result.status === "ready" ? { exists: true, status: "ready", walletAddress: result.address }
+        : { exists: false, status: result.status, message: result.message, willProvisionOnSend: false };
+    }
     const user = await findUserByIdentity(q.type, q.value);
     if (!user?.wallets[0]) {
       return reply.send({ exists: false, willProvisionOnSend: true });
@@ -1161,9 +1185,33 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.get("/v1/bridge/chains", async () => ({
     sourceChain: CCTP_SOURCE_CHAIN,
+    sources: listCctpSources(),
+    tokens: ["USDC"],
     token: "USDC",
     destinations: listCctpEvmTestnetDestinations(),
   }));
+
+  app.post("/v1/bridge/recipients/resolve", async (req, reply) => {
+    const input = z.object({ recipient: z.string().trim().min(1).max(254), destinationChain: cctpDestinationSchema }).parse(req.body);
+    if (/^[\w.+-]+@[\w.-]+\.\w+$/.test(input.recipient)) {
+      limitRecipientLookup(req.user!.id);
+      const resolved = await lookupEmailRecipient(input.recipient, input.destinationChain);
+      const wallet = resolved.status === "ready" ? resolved.wallet : null;
+      if (!wallet || wallet.vendor !== "circle_modular" || !wallet.vendorWalletId || !isCircleScaCctpDestination(input.destinationChain)) {
+        return reply.code(422).send({ code: "BRIDGE_RECIPIENT_UNRESOLVED", message: "This email can't receive a bridge on that network yet. Ask the recipient for a full destination wallet address. No account or transfer was created." });
+      }
+      return { address: wallet.scaAddress, label: input.recipient };
+    }
+    const actor = await getOrCreateActorForUser(req.user!.id);
+    const preferences = await getPreferences(actor.id);
+    if (preferences.savedRecipientsEnabled !== "true") return reply.code(422).send({ code: "SAVED_RECIPIENTS_DISABLED", message: "Enable saved recipients or use an exact wallet address or verified email." });
+    // Recipient labels are account-owned, never globally inferred from preferred names.
+    const resolution = await resolveSavedRecipient({ userId: req.user!.id, label: input.recipient, network: input.destinationChain.replaceAll("_", "-").toLowerCase() });
+    if (resolution.status !== "resolved" || resolution.matches.length !== 1) {
+      return reply.code(422).send({ code: "BRIDGE_RECIPIENT_UNRESOLVED", message: "Use a full wallet address, a verified Coretta email, or one saved recipient label for this destination network. Preferred names aren't unique usernames." });
+    }
+    return { address: resolution.matches[0].address, label: resolution.matches[0].label };
+  });
 
   app.get("/v1/balances/chains", async (req, reply) => {
     const wallet = req.user!.wallets[0];
@@ -1221,6 +1269,7 @@ export async function registerRoutes(app: FastifyInstance) {
       parsed.destinationChain,
       parsed.recipients,
     );
+    if (recipients.some((recipient) => !isCctpRouteAvailable(parsed.sourceChain, recipient.destinationChain))) return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE", message: "Every bridge leg needs a supported source and a different supported destination." });
     let totalAmount: string;
     try {
       totalAmount = validateCctpBatch(recipients).totalAmount;
@@ -1276,8 +1325,12 @@ export async function registerRoutes(app: FastifyInstance) {
       });
     }
     try {
+      await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: parsed.sourceChain });
+      for (const recipient of recipients) await prepareCctpRecipient(recipient.recipientAddress, recipient.destinationChain);
       const estimate = await estimateCctpBridgeBatch({
+        userId: user.id,
         walletAddress: wallet.scaAddress,
+        sourceChain: parsed.sourceChain,
         recipients,
       });
       return reply.send({ ok: true, totalAmount, ...estimate });
@@ -1304,6 +1357,7 @@ export async function registerRoutes(app: FastifyInstance) {
       parsed.destinationChain,
       parsed.recipients,
     );
+    if (recipients.some((recipient) => !isCctpRouteAvailable(parsed.sourceChain, recipient.destinationChain))) return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE", message: "Every bridge leg needs a supported source and a different supported destination." });
     let totalAmount: string;
     try {
       totalAmount = validateCctpBatch(recipients).totalAmount;
@@ -1332,7 +1386,7 @@ export async function registerRoutes(app: FastifyInstance) {
         await authorizeBridgeBatch({
           user,
           ...parsed.authorization,
-          sourceChain: CCTP_SOURCE_CHAIN,
+          sourceChain: parsed.sourceChain,
           destinationChain: parsed.destinationChain,
           recipients,
           idempotencyKey: parsed.idempotencyKey,
@@ -1435,23 +1489,31 @@ export async function registerRoutes(app: FastifyInstance) {
     const batchDestinationChain =
       destinationChains.length === 1 ? destinationChains[0] : "MULTI";
 
+    const legKeys = recipients.map((_recipient, index) => `${parsed.idempotencyKey}:leg:${index}`);
+    for (const recipient of recipients) validateCctpQuote({ ...recipient, userId: user.id, walletAddress: wallet.scaAddress, sourceChain: parsed.sourceChain });
+    await reservePayments(recipients.map((recipient, index) => ({ userId: user.id, idempotencyKey: legKeys[index]!,
+      kind: "bridge", asset: "USDC", amount: recipient.amount, sourceChain: parsed.sourceChain,
+      destinationChain: recipient.destinationChain, recipientAddress: recipient.recipientAddress })));
+    await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: parsed.sourceChain });
+    for (const recipient of recipients) await prepareCctpRecipient(recipient.recipientAddress, recipient.destinationChain);
     const batch = await prisma.bridgeBatch.create({
       data: {
         userId: user.id,
         idempotencyKey: parsed.idempotencyKey,
-        sourceChain: CCTP_SOURCE_CHAIN,
+        sourceChain: parsed.sourceChain,
         destinationChain: batchDestinationChain,
         totalAmount,
         status: "QUEUED",
         operations: {
           create: recipients.map((recipient, legIndex) => ({
             userId: user.id,
-            idempotencyKey: randomUUID(),
-            sourceChain: CCTP_SOURCE_CHAIN,
+            idempotencyKey: legKeys[legIndex]!,
+            sourceChain: parsed.sourceChain,
             destinationChain: recipient.destinationChain,
             recipientAddress: recipient.recipientAddress.toLowerCase(),
             amount: recipient.amount,
             status: "QUEUED",
+            quoteToken: recipient.quoteToken,
             legIndex,
           })),
         },
@@ -1554,6 +1616,8 @@ export async function registerRoutes(app: FastifyInstance) {
         });
       }
     }
+    if (!isCctpEvmTestnetChainId(operation.sourceChain) || !isCctpRouteAvailable(operation.sourceChain, operation.destinationChain)) return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE" });
+    await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: operation.sourceChain });
     const claimed = await prisma.bridgeOperation.updateMany({
       where: { id: operation.id, status: "QUEUED" },
       data: { status: "EXECUTING", failureReason: null },
@@ -1572,6 +1636,11 @@ export async function registerRoutes(app: FastifyInstance) {
     try {
       const result = await executeCctpBridge({
         walletAddress: wallet.scaAddress,
+        sourceChain: operation.sourceChain as typeof CCTP_EVM_TESTNET_DESTINATIONS[number]["id"],
+        userId: user.id,
+        idempotencyKey: operation.idempotencyKey,
+        quoteToken: operation.quoteToken ?? undefined,
+        quoteAcceptedAt: operation.createdAt,
         destinationChain: operation.destinationChain as typeof CCTP_EVM_TESTNET_DESTINATIONS[number]["id"],
         recipientAddress: operation.recipientAddress,
         amount: operation.amount,
@@ -1600,17 +1669,14 @@ export async function registerRoutes(app: FastifyInstance) {
         aggregate,
       });
     } catch (error) {
-      const failureReason =
-        error instanceof Error
-          ? error.message
-          : "The CCTP bridge leg failed before Circle returned recoverable data.";
+      const failureReason = UNKNOWN_EXECUTION_MESSAGE;
       await prisma.bridgeOperation.update({
         where: { id: operation.id },
-        data: { status: "FAILED", failureReason },
+        data: { status: "UNKNOWN", failureReason },
       });
       const aggregate = await refreshBridgeBatchStatus(params.batchId);
-      return reply.code(502).send({
-        ok: false,
+      return reply.code(202).send({
+        ...unknownExecution(operation.id),
         batchId: params.batchId,
         operationId: operation.id,
         recoverable: false,
@@ -1793,7 +1859,9 @@ export async function registerRoutes(app: FastifyInstance) {
       failureReason?: string;
     }> = [];
     for (const operation of operations) {
-      const claimed = await prisma.bridgeOperation.updateMany({
+      if (!isCctpEvmTestnetChainId(operation.sourceChain) || !isCctpRouteAvailable(operation.sourceChain, operation.destinationChain)) return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE" });
+    await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: operation.sourceChain });
+    const claimed = await prisma.bridgeOperation.updateMany({
         where: { id: operation.id, status: "FAILED", resultJson: { not: null } },
         data: { status: "EXECUTING", failureReason: null },
       });
@@ -1806,7 +1874,14 @@ export async function registerRoutes(app: FastifyInstance) {
         continue;
       }
       try {
-        const result = await retryCctpBridge(parseBridgeResult(operation.resultJson!));
+        const result = await runGuardedPayment({ userId: user.id, idempotencyKey: operation.idempotencyKey,
+          kind: "bridge", asset: "USDC", amount: operation.amount, sourceChain: operation.sourceChain,
+          destinationChain: operation.destinationChain, recipientAddress: operation.recipientAddress },
+          () => retryCctpBridge(parseBridgeResult(operation.resultJson!)), (result) => {
+            const summary = summarizeBridgeResult(result);
+            return { status: summary.state === "success" ? "COMPLETE" : summary.state === "error" ? "FAILED" : "PENDING",
+              txHash: summary.destinationTxHash ?? summary.sourceTxHash };
+          }, true);
         const summary = summarizeBridgeResult(result);
         const status =
           summary.state === "success" ? "COMPLETE" : summary.state === "error" ? "FAILED" : "PENDING";
@@ -1822,10 +1897,10 @@ export async function registerRoutes(app: FastifyInstance) {
         });
         results.push({ operationId: operation.id, ...summary });
       } catch {
-        const failureReason = "Circle couldn't resume this recoverable CCTP leg.";
+        const failureReason = UNKNOWN_EXECUTION_MESSAGE;
         await prisma.bridgeOperation.update({
           where: { id: operation.id },
-          data: { status: "FAILED", failureReason },
+          data: { status: "UNKNOWN", failureReason },
         });
         results.push({ operationId: operation.id, state: "error", failureReason });
       }
@@ -1851,7 +1926,8 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.post("/v1/bridge/estimate", async (req, reply) => {
     const parsed = cctpBridgeRequestSchema.parse(req.body);
-    if (!isCctpEvmTestnetChainId(parsed.destinationChain)) {
+    if (!isCctpRouteAvailable(parsed.sourceChain, parsed.destinationChain)) return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE", message: "This source and destination pair is not supported by Coretta's managed wallet bridge." });
+    if (!isCctpRouteAvailable(parsed.sourceChain, parsed.destinationChain)) {
       return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE" });
     }
     try {
@@ -1896,8 +1972,12 @@ export async function registerRoutes(app: FastifyInstance) {
       });
     }
     try {
+      await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: parsed.sourceChain });
+      await prepareCctpRecipient(parsed.recipientAddress, parsed.destinationChain);
       const estimate = await estimateCctpBridge({
+        userId: user.id,
         walletAddress: wallet.scaAddress,
+        sourceChain: parsed.sourceChain,
         destinationChain: parsed.destinationChain,
         recipientAddress: parsed.recipientAddress,
         amount: parsed.amount,
@@ -1921,7 +2001,7 @@ export async function registerRoutes(app: FastifyInstance) {
         authorization: transactionAuthorizationSchema.optional(),
       })
       .parse(req.body);
-    if (!isCctpEvmTestnetChainId(parsed.destinationChain)) {
+    if (!isCctpRouteAvailable(parsed.sourceChain, parsed.destinationChain)) {
       return reply.code(422).send({ code: "CCTP_ROUTE_UNAVAILABLE" });
     }
     try {
@@ -1946,7 +2026,7 @@ export async function registerRoutes(app: FastifyInstance) {
         await authorizeBridge({
           user,
           ...parsed.authorization,
-          sourceChain: CCTP_SOURCE_CHAIN,
+          sourceChain: parsed.sourceChain,
           destinationChain: parsed.destinationChain,
           recipientAddress: parsed.recipientAddress,
           amount: parsed.amount,
@@ -2015,11 +2095,13 @@ export async function registerRoutes(app: FastifyInstance) {
       }
     }
 
+    await ensureCircleScaDestination({ vendorWalletId: wallet.vendorWalletId, scaAddress: wallet.scaAddress, destinationChain: parsed.sourceChain });
+    await prepareCctpRecipient(parsed.recipientAddress, parsed.destinationChain);
     const operation = await prisma.bridgeOperation.create({
       data: {
         userId: user.id,
         idempotencyKey: parsed.idempotencyKey,
-        sourceChain: CCTP_SOURCE_CHAIN,
+        sourceChain: parsed.sourceChain,
         destinationChain: parsed.destinationChain,
         recipientAddress: parsed.recipientAddress.toLowerCase(),
         amount: parsed.amount,
@@ -2030,6 +2112,10 @@ export async function registerRoutes(app: FastifyInstance) {
     try {
       const result = await executeCctpBridge({
         walletAddress: wallet.scaAddress,
+        sourceChain: parsed.sourceChain,
+        userId: user.id,
+        idempotencyKey: operation.idempotencyKey,
+        quoteToken: parsed.quoteToken,
         destinationChain: parsed.destinationChain,
         recipientAddress: parsed.recipientAddress,
         amount: parsed.amount,
@@ -2072,17 +2158,11 @@ export async function registerRoutes(app: FastifyInstance) {
       await prisma.bridgeOperation.update({
         where: { id: operation.id },
         data: {
-          status: "FAILED",
-          failureReason: "The CCTP transfer failed before Circle returned recoverable step data.",
+          status: "UNKNOWN",
+          failureReason: UNKNOWN_EXECUTION_MESSAGE,
         },
       });
-      return reply.code(502).send({
-        ok: false,
-        operationId: operation.id,
-        recoverable: false,
-        code: "CCTP_BRIDGE_FAILED",
-        message: "The CCTP transfer didn't start. Create a fresh preview before trying again.",
-      });
+      return reply.code(202).send(unknownExecution(operation.id));
     }
   });
 
@@ -2154,12 +2234,20 @@ export async function registerRoutes(app: FastifyInstance) {
         });
       }
     }
-    await prisma.bridgeOperation.update({
-      where: { id },
+    const claimed = await prisma.bridgeOperation.updateMany({
+      where: { id, userId: user.id, status: "FAILED", updatedAt: operation.updatedAt },
       data: { status: "EXECUTING", failureReason: null },
     });
+    if (claimed.count !== 1) return reply.code(409).send({ code: "BRIDGE_ALREADY_SUBMITTED", message: "This operation is already being recovered. Check Activity." });
     try {
-      const result = await retryCctpBridge(parseBridgeResult(operation.resultJson));
+      const result = await runGuardedPayment({ userId: user.id, idempotencyKey: operation.idempotencyKey,
+        kind: "bridge", asset: "USDC", amount: operation.amount, sourceChain: operation.sourceChain,
+        destinationChain: operation.destinationChain, recipientAddress: operation.recipientAddress },
+        () => retryCctpBridge(parseBridgeResult(operation.resultJson!)), (result) => {
+          const summary = summarizeBridgeResult(result);
+          return { status: summary.state === "success" ? "COMPLETE" : summary.state === "error" ? "FAILED" : "PENDING",
+            txHash: summary.destinationTxHash ?? summary.sourceTxHash };
+        }, true);
       const summary = summarizeBridgeResult(result);
       const status = summary.state === "success" ? "COMPLETE" : summary.state === "error" ? "FAILED" : "PENDING";
       await prisma.bridgeOperation.update({
@@ -2187,19 +2275,15 @@ export async function registerRoutes(app: FastifyInstance) {
       await prisma.bridgeOperation.update({
         where: { id },
         data: {
-          status: "FAILED",
-          failureReason: "Circle couldn't resume the recoverable CCTP step.",
+          status: "UNKNOWN",
+          failureReason: UNKNOWN_EXECUTION_MESSAGE,
         },
       });
       const aggregate = operation.batchId
         ? await refreshBridgeBatchStatus(operation.batchId)
         : undefined;
-      return reply.code(502).send({
-        ok: false,
-        operationId: id,
-        recoverable: true,
-        code: "CCTP_RETRY_FAILED",
-        message: "The recoverable CCTP step still hasn't completed. Check Activity before retrying again.",
+      return reply.code(202).send({
+        ...unknownExecution(id),
         aggregate,
       });
     }
@@ -2405,6 +2489,8 @@ export async function registerRoutes(app: FastifyInstance) {
         tokenIn: z.enum(["USDC", "EURC"]),
         tokenOut: z.enum(["USDC", "EURC"]),
         amountIn: z.string().min(1).max(32),
+        idempotencyKey: z.string().min(1).max(160),
+        quoteToken: z.string().min(1).max(12_000),
         authorization: transactionAuthorizationSchema.optional(),
       })
       .parse(req.body);
@@ -2488,6 +2574,8 @@ export async function registerRoutes(app: FastifyInstance) {
       tokenOut: body.tokenOut,
       amountIn: body.amountIn,
       eoaAddress: eoa,
+      idempotencyKey: body.idempotencyKey,
+      quoteToken: body.quoteToken,
     });
 
     if (!result.ok) {
@@ -2542,6 +2630,7 @@ export async function registerRoutes(app: FastifyInstance) {
       amountIn: body.amountIn,
     });
     if (!result.ok) {
+      if (["SWAP_PENDING", "PAYMENT_OUTCOME_UNKNOWN", "PAYMENT_ALREADY_CLAIMED"].includes(result.code)) return reply.code(202).send(result);
       const status =
         result.code === "KIT_KEY_MISSING" || result.code === "CIRCLE_CONFIG_MISSING"
           ? 503
@@ -2567,6 +2656,7 @@ export async function registerRoutes(app: FastifyInstance) {
         tokenOut: z.enum(["USDC", "EURC"]),
         amountIn: z.string().min(1).max(32),
         requests: z.array(remitRequestSchema).min(1).max(MAX_BATCH_RECIPIENTS),
+        quoteToken: z.string().min(1).max(12_000),
         authorization: transactionAuthorizationSchema.optional(),
       })
       .refine((value) => value.tokenIn !== value.tokenOut, {
@@ -2782,13 +2872,16 @@ export async function registerRoutes(app: FastifyInstance) {
       tokenOut: body.tokenOut,
       amountIn: body.amountIn,
       eoaAddress: eoa,
+      idempotencyKey: `${operation.idempotencyKey}:swap`,
+      quoteToken: body.quoteToken,
     });
     if (!swap.ok) {
+      const uncertain = ["SWAP_PENDING", "PAYMENT_OUTCOME_UNKNOWN", "PAYMENT_ALREADY_CLAIMED"].includes(swap.code);
       await prisma.swapAndSendOperation.update({
         where: { id: operation.id },
-        data: { status: "FAILED", failureReason: swap.message },
+        data: { status: uncertain ? "UNKNOWN" : "FAILED", failureReason: swap.message },
       });
-      return reply.code(422).send(swap);
+      return reply.code(uncertain ? 202 : 422).send(swap);
     }
     await prisma.swapAndSendOperation.update({
       where: { id: operation.id },
@@ -3049,7 +3142,7 @@ export async function registerRoutes(app: FastifyInstance) {
         recipient: operation.recipientAddress,
         txHash,
         failureReason: operation.failureReason ?? undefined,
-        network: `Arc Testnet → ${destination?.label ?? operation.destinationChain}`,
+        network: `${CCTP_EVM_TESTNET_DESTINATIONS.find((chain) => chain.id === operation.sourceChain)?.label ?? operation.sourceChain} → ${destination?.label ?? operation.destinationChain}`,
         explorerUrl,
       };
     });

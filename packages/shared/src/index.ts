@@ -62,6 +62,13 @@ export interface RemitRequest {
 }
 
 export type TransactionAuthorizationIntent =
+  | { action: "network_send"; quoteToken: string; nonce: string }
+  | {
+      action: "arrival";
+      requestId: string;
+      quoteToken: string;
+      nonce: string;
+    }
   | {
       action: "remit";
       requests: RemitRequest[];
@@ -86,7 +93,7 @@ export type TransactionAuthorizationIntent =
       tokenIn: "USDC" | "EURC";
       tokenOut: "USDC";
       amountIn: string;
-      sourceChain: "Arc_Testnet";
+      sourceChain: import("./cctp.js").CctpEvmTestnetChainId;
       destinationChain: import("./cctp.js").CctpEvmTestnetChainId;
       recipientAddress: string;
       bridgeAmount: string;
@@ -96,7 +103,7 @@ export type TransactionAuthorizationIntent =
     }
   | {
       action: "bridge";
-      sourceChain: "Arc_Testnet";
+      sourceChain: import("./cctp.js").CctpEvmTestnetChainId;
       destinationChain: import("./cctp.js").CctpEvmTestnetChainId;
       recipientAddress: string;
       amount: string;
@@ -105,7 +112,7 @@ export type TransactionAuthorizationIntent =
     }
   | {
       action: "bridge_batch";
-      sourceChain: "Arc_Testnet";
+      sourceChain: import("./cctp.js").CctpEvmTestnetChainId;
       destinationChain: import("./cctp.js").CctpEvmTestnetChainId;
       recipients: Array<{
         recipientAddress: string;
@@ -146,7 +153,7 @@ Chain ID: ${params.chainId}
 Issued At: ${issuedAt}
 Intent: ${JSON.stringify(params.intent)}
 
-This signature authorizes only the transaction intent above on Arc Testnet.`;
+This signature authorizes only the exact transaction intent above, including its specified network route.`;
 }
 
 export interface ApiError {

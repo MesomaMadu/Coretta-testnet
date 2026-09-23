@@ -1,6 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
+import { createRequestScopedClient } from "./request-scope.js";
+export { runDatabaseRequest, bindDatabaseUser, runDatabaseMaintenance, assertPaymentDatabaseIsolation } from "./request-scope.js";
 
 /**
  * SQLite `file:` URLs are resolved relative to process.cwd(), which breaks in a
@@ -64,7 +66,7 @@ if (resolvedUrl) {
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
-export const prisma =
+const basePrisma =
   globalForPrisma.prisma ??
   new PrismaClient({
     datasources: resolvedUrl
@@ -74,8 +76,10 @@ export const prisma =
   });
 
 if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+  globalForPrisma.prisma = basePrisma;
 }
+
+export const prisma = createRequestScopedClient(basePrisma);
 
 export { PrismaClient };
 export type {

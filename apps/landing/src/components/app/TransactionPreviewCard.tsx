@@ -181,6 +181,8 @@ export default function TransactionPreviewCard({
           </>
         )}
         {preview.swapRoute && <Row label="Route" value={preview.swapRoute} />}
+        {preview.minimumReceiveAmount && <Row label="Minimum received" value={`${preview.minimumReceiveAmount} ${preview.receiveAsset}`} />}
+        {preview.quoteExpiresAt && <Row label="Quote expires" value={new Date(preview.quoteExpiresAt).toLocaleTimeString()} />}
         {preview.destinationChainLabel && (
           <Row label="Destination" value={preview.destinationChainLabel} />
         )}
@@ -197,7 +199,8 @@ export default function TransactionPreviewCard({
           />
         )}
         <Row label="Network" value={preview.network} />
-        {preview.sponsorship === "user-paid" && preview.transactionFee && (
+        {preview.sponsorship === "unknown" && <Row label="Gas sponsorship" value="Not verified. Network fees may apply." />}
+        {preview.transactionFee && (
           <Row label="Transaction fee" value={preview.transactionFee} />
         )}
       </dl>

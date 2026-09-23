@@ -65,10 +65,10 @@ function isLinkedWallet(user: AuthUser, address: string): boolean {
   return (
     user.identities.some(
       (identity) =>
-        identity.type === "wallet" && identity.normalizedValue === address,
+        identity.type === "wallet" && identity.verifiedAt !== null && identity.normalizedValue === address,
     ) ||
     user.wallets.some(
-      (wallet) => wallet.ownerAddress?.toLowerCase() === address,
+      (wallet) => wallet.status === "ACTIVE" && wallet.ownerAddress?.toLowerCase() === address,
     )
   );
 }
@@ -117,6 +117,28 @@ export async function authorizeRemit(params: {
   ) {
     throw new Error("TRANSACTION_INTENT_MISMATCH");
   }
+}
+
+export async function authorizeArrival(params: {
+  user: AuthUser; message: string; signature: string; requestId: string; quoteToken: string;
+}) {
+  const parsed = await verifyAuthorization(params);
+  const intent = parsed.intent.action === "arrival" ? parsed.intent : null;
+  if (!intent || intent.requestId !== params.requestId || intent.quoteToken !== params.quoteToken ||
+      typeof intent.nonce !== "string" || intent.nonce.length < 16 || intent.nonce.length > 120) {
+    throw new Error("TRANSACTION_INTENT_MISMATCH");
+  }
+  await consumeTransactionNonce(params.user.id, intent.nonce);
+}
+
+export async function authorizeNetworkSend(params: {
+  user: AuthUser; message: string; signature: string; quoteToken: string;
+}) {
+  const parsed = await verifyAuthorization(params);
+  const intent = parsed.intent.action === "network_send" ? parsed.intent : null;
+  if (!intent || intent.quoteToken !== params.quoteToken || typeof intent.nonce !== "string" ||
+      intent.nonce.length < 16 || intent.nonce.length > 120) throw new Error("TRANSACTION_INTENT_MISMATCH");
+  await consumeTransactionNonce(params.user.id, intent.nonce);
 }
 
 export async function authorizeSwap(params: {
@@ -180,11 +202,12 @@ export async function authorizeSwapAndSend(params: {
   await consumeTransactionNonce(params.user.id, intent.nonce);
 }
 
-export async function authorizeBridge(params: {
+export function createBridgeAuthorizer(consumeNonce: typeof consumeTransactionNonce) {
+return async function authorizeBridge(params: {
   user: AuthUser;
   message: string;
   signature: string;
-  sourceChain: "Arc_Testnet";
+  sourceChain: CctpEvmTestnetChainId;
   destinationChain: CctpEvmTestnetChainId;
   recipientAddress: string;
   amount: string;
@@ -213,14 +236,17 @@ export async function authorizeBridge(params: {
   ) {
     throw new Error("TRANSACTION_INTENT_MISMATCH");
   }
-  await consumeTransactionNonce(params.user.id, nonce);
+  await consumeNonce(params.user.id, nonce);
+};
 }
+
+export const authorizeBridge = createBridgeAuthorizer(consumeTransactionNonce);
 
 export async function authorizeBridgeBatch(params: {
   user: AuthUser;
   message: string;
   signature: string;
-  sourceChain: "Arc_Testnet";
+  sourceChain: CctpEvmTestnetChainId;
   destinationChain: CctpEvmTestnetChainId;
   recipients: Array<{
     recipientAddress: string;

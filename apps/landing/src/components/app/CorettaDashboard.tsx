@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { motion } from "framer-motion";
 import {
@@ -38,6 +38,7 @@ import { useProfile } from "@/hooks/useProfile";
 import { useWalletSession } from "@/hooks/useWalletSession";
 import { useWalletBalances } from "./SmartWalletBalanceBubble";
 import { CCTP_EVM_TESTNET_DESTINATIONS } from "@coretta/shared";
+import { balanceChainName, newestVerifiedBalance, summarizeVerifiedUsdc, verifiedAmount } from "@/lib/agent/balance-summary";
 
 type ChainBalance = {
   id: string;
@@ -49,6 +50,7 @@ type ChainBalance = {
 };
 
 type ChainBalanceResult = {
+  walletAddress: string;
   totalBalance: string;
   availableChainCount: number;
   unavailableChainCount: number;
@@ -105,7 +107,7 @@ const CHAIN_ICONS: Record<string, typeof NetworkArc> = {
 };
 
 function displayBalance(value: string | null | undefined) {
-  if (value == null) return "0.00";
+  if (value == null) return "Unavailable";
   const number = Number.parseFloat(value);
   if (!Number.isFinite(number)) return value;
   return number.toLocaleString(undefined, {
@@ -121,47 +123,53 @@ function activityAmount(item: ActivityItem) {
 
 export default function CorettaDashboard() {
   const [query, setQuery] = useState("");
-  const [chainBalances, setChainBalances] = useState<ChainBalanceResult | null>(null);
+  const [chainSnapshot, setChainBalances] = useState<ChainBalanceResult | null>(null);
+  const chainRequest = useRef(0);
   const [chainLoading, setChainLoading] = useState(false);
   const { profile } = useProfile();
   const { smartWalletAddress, smartWalletActive, identityConnected } = useWalletSession();
-  const { usdc, eurc, refresh: refreshArcBalances } = useWalletBalances();
+  const chainBalances = chainSnapshot?.walletAddress.toLowerCase() === smartWalletAddress?.toLowerCase()
+    ? chainSnapshot : null;
+  const { usdc, eurc, updatedAt: arcUpdatedAt, refresh: refreshArcBalances } = useWalletBalances();
   const { items, loading: activityLoading, refresh: refreshActivity } = useActivityFeed();
 
   const refreshChains = useCallback(async () => {
-    if (!smartWalletAddress || !getApiToken()) {
+    const sequence = ++chainRequest.current;
+    const token = getApiToken();
+    if (!smartWalletAddress || !token) {
       setChainBalances(null);
       return;
     }
     setChainLoading(true);
     try {
-      setChainBalances(await apiFetch<ChainBalanceResult>("/v1/balances/chains"));
+      const snapshot = await apiFetch<ChainBalanceResult>("/v1/balances/chains");
+      if (sequence !== chainRequest.current || token !== getApiToken()) return;
+      setChainBalances(snapshot.walletAddress.toLowerCase() === smartWalletAddress.toLowerCase() ? snapshot : null);
     } catch {
-      setChainBalances(null);
+      if (sequence === chainRequest.current) setChainBalances(null);
     } finally {
-      setChainLoading(false);
+      if (sequence === chainRequest.current) setChainLoading(false);
     }
   }, [smartWalletAddress]);
 
   useEffect(() => {
     void refreshChains();
-    if (!smartWalletAddress || !getApiToken()) return;
+    if (!smartWalletAddress) return;
     const timer = window.setInterval(() => void refreshChains(), 60_000);
-    return () => window.clearInterval(timer);
+    return () => { window.clearInterval(timer); chainRequest.current++; };
   }, [refreshChains, smartWalletAddress]);
 
   const chains = useMemo(() => {
-    if (chainBalances?.chains.length) return chainBalances.chains;
-    return [
+    const defaults: ChainBalance[] = [
       {
         id: "Arc_Testnet",
         label: "Arc Testnet",
         chainId: 5042002,
         explorerUrl: "https://testnet.arcscan.app",
         balance: usdc,
-        status: "ready" as const,
+        status: usdc === null ? "unavailable" as const : "ready" as const,
       },
-      ...CCTP_EVM_TESTNET_DESTINATIONS.map((chain) => ({
+      ...CCTP_EVM_TESTNET_DESTINATIONS.filter((chain) => chain.id !== "Arc_Testnet").map((chain) => ({
         id: chain.id,
         label: chain.label,
         chainId: 0,
@@ -170,9 +178,20 @@ export default function CorettaDashboard() {
         status: "unavailable" as const,
       })),
     ];
-  }, [chainBalances, usdc]);
+    const rows = new Map([...defaults, ...(chainBalances?.chains ?? [])].map((chain) => [chain.id, chain]));
+    const arc = rows.get("Arc_Testnet")!;
+    const arcBalance = newestVerifiedBalance(
+      verifiedAmount(usdc, usdc !== null), arcUpdatedAt,
+      verifiedAmount(arc.balance, arc.status === "ready"), chainBalances?.updatedAt,
+    );
+    rows.set("Arc_Testnet", { ...arc, balance: arcBalance });
+    return [...rows.values()].map((chain) => {
+      const balance = verifiedAmount(chain.balance, chain.id === "Arc_Testnet" || chain.status === "ready");
+      return { ...chain, balance, status: balance === null ? "unavailable" as const : "ready" as const };
+    });
+  }, [chainBalances, usdc, arcUpdatedAt]);
 
-  const readyCount = chainBalances?.availableChainCount ?? (smartWalletAddress ? 1 : 0);
+  const { readyCount, complete: fullBalance, total: knownUsdc } = summarizeVerifiedUsdc(chains);
   const ring = useMemo(() => {
     const step = 100 / Math.max(chains.length, 1);
     return `conic-gradient(${chains
@@ -264,11 +283,11 @@ export default function CorettaDashboard() {
                   <div className="absolute -right-12 -top-16 h-48 w-48 rounded-full bg-[#7C4DFF]/35 blur-2xl" />
                   <div className="relative flex h-full flex-col">
                     <div className="flex items-start justify-between">
-                      <p className="text-xs text-white/60">USDC across supported chains</p>
+                      <p className="text-xs text-white/60">{fullBalance ? "USDC across supported chains" : "Known USDC subtotal"}</p>
                       <Image src="/tokens/usdc.svg" alt="USDC" width={32} height={32} className="h-8 w-8" />
                     </div>
                     <p className="mt-6 text-3xl font-semibold tracking-tight">
-                      {displayBalance(chainBalances?.totalBalance ?? usdc)}
+                      {displayBalance(knownUsdc)}
                     </p>
                     <div className="mt-auto flex items-end justify-between pt-5">
                       <div>
@@ -293,7 +312,7 @@ export default function CorettaDashboard() {
                   <div className="absolute -bottom-16 -right-10 h-40 w-40 rounded-full bg-[#DAD0FF]/70 blur-2xl" />
                   <div className="relative flex h-full flex-col">
                     <div className="flex items-start justify-between">
-                      <p className="text-xs text-[#746D80]">EURC on Arc Testnet</p>
+                      <p className="text-xs text-[#746D80]">EURC on Arc</p>
                       <Image src="/tokens/eurc.svg" alt="EURC" width={32} height={32} className="h-8 w-8" />
                     </div>
                     <p className="mt-6 text-3xl font-semibold tracking-tight text-[#211D32]">
@@ -302,7 +321,7 @@ export default function CorettaDashboard() {
                     <div className="mt-auto flex items-end justify-between pt-5">
                       <div>
                         <p className="text-[10px] uppercase tracking-[0.16em] text-[#8B8496]">Network</p>
-                        <p className="mt-1 text-xs font-medium text-[#514A5D]">Arc Testnet</p>
+                        <p className="mt-1 text-xs font-medium text-[#514A5D]">Arc</p>
                       </div>
                       <span className="h-5 w-9 rounded-full bg-[#211D32] p-0.5">
                         <span className="block h-4 w-4 translate-x-4 rounded-full bg-white" />
@@ -350,7 +369,7 @@ export default function CorettaDashboard() {
                 <p className="text-xs text-[#746D80]">Statistics</p>
                 <h2 className="mt-1 text-lg font-semibold">Supported chains</h2>
               </div>
-              <span className="rounded-full bg-[#F2EFF5] px-3 py-1 text-[10px] text-[#6F687C]">CCTP testnets</span>
+              <span className="rounded-full bg-[#F2EFF5] px-3 py-1 text-[10px] text-[#6F687C]">CCTP</span>
             </div>
 
             <div className="mt-5 flex justify-center">
@@ -364,7 +383,7 @@ export default function CorettaDashboard() {
                 <div className="absolute inset-[1.15rem] flex flex-col items-center justify-center rounded-full bg-white shadow-inner">
                   <p className="text-[10px] text-[#8A8295]">Added</p>
                   <p className="mt-1 text-3xl font-semibold tracking-tight">{chains.length}</p>
-                  <p className="text-[10px] text-[#8A8295]">{readyCount} readable now</p>
+                  <p className="text-[10px] text-[#8A8295]">{readyCount} balances verified</p>
                 </div>
               </motion.div>
             </div>
@@ -385,11 +404,10 @@ export default function CorettaDashboard() {
                       <Icon className="h-5 w-5" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-[#332D3F]">{chain.label}</p>
-                      <p className="mt-0.5 text-[10px] text-[#938B9E]">{chain.status === "ready" ? "Balance available" : "Route added"}</p>
+                      <p className="truncate text-xs font-semibold text-[#332D3F]">{balanceChainName(chain.label)}</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-xs font-semibold text-[#332D3F]">{chain.balance == null ? "USDC" : displayBalance(chain.balance)}</p>
+                      <p className="text-xs font-semibold text-[#332D3F]">{chain.balance === null ? "Unavailable" : `${displayBalance(chain.balance)} USDC`}</p>
                       <span className="mt-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} />
                     </div>
                   </motion.div>

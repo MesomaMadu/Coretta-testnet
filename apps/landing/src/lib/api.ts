@@ -9,6 +9,7 @@ export class ApiError extends Error {
     public readonly code: string | null,
     message: string,
     public readonly details?: unknown,
+    public readonly requestId?: string | null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -65,7 +66,7 @@ export async function apiFetch<T>(
     } catch {
       /* non-JSON error response */
     }
-    throw new ApiError(res.status, code, message, details);
+    throw new ApiError(res.status, code, message, details, res.headers.get("X-Request-Id"));
   }
   return (await res.json()) as T;
 }

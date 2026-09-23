@@ -11,6 +11,7 @@ coverage
 .next
 .vite
 .vercel
+.local-test/
 *.tsbuildinfo
 
 # Credentials, signing material, and recovery exports
@@ -29,4 +30,3 @@ ENTITY_SECRET_BACKUP.txt
 *-recovery-file.json
 .cursor/
 .claude/
-

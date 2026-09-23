@@ -81,12 +81,10 @@ test("new CCTP EVM testnets resolve for explicit recipients", () => {
     ["bridge 2 usdc to Pharos Atlantic Testnet", "Pharos Atlantic Testnet"],
   ] as const;
   for (const [phrase, destinationLabel] of routes) {
-    const result = parseUserIntent(phrase);
-    assert.equal(result.ok, false, phrase);
-    if (!result.ok) {
-      assert.match(result.message, /which evm wallet/i, phrase);
-      assert.match(result.message, new RegExp(destinationLabel, "i"), phrase);
-    }
+    const result = parseUserIntent(`${phrase} to ${batchAddresses[0]}`);
+    assert.ok(result.ok, phrase);
+    assert.equal(result.preview.destinationChainLabel, destinationLabel);
+    assert.equal(result.preview.recipient, batchAddresses[0]);
   }
 });
 
@@ -186,19 +184,15 @@ test("product questions explain routes and incoming approval semantics without c
     ]);
   assert.match(routeAnswer, /CCTP destinations for USDC/);
   assert.match(routeAnswer, /1\. Base Sepolia\n2\. Arbitrum Sepolia/);
-  assert.match(routeAnswer, /CCTP bridges USDC only/);
+  assert.match(routeAnswer, /CCTP bridge supports USDC only/);
   assert.match(answerDamianProductQuestion("How do you handle incoming payment requests?") ?? "", /before anything is submitted on-chain/);
 });
 
 test("Damian recognizes the exact single-recipient CCTP phrases used in the app", () => {
-  const missingRecipient = parseUserIntent("bridge 2 usdc to base");
-  assert.equal(missingRecipient.ok, false);
-  if (!missingRecipient.ok) assert.match(missingRecipient.message, /which EVM wallet/i);
-
-  const missingRecipientOnFullName = parseUserIntent("bridge 2 usdc to base sepolia");
-  assert.equal(missingRecipientOnFullName.ok, false);
-  if (!missingRecipientOnFullName.ok) {
-    assert.match(missingRecipientOnFullName.message, /which EVM wallet/i);
+  for (const phrase of ["bridge 2 usdc to base", "bridge 2 usdc to base sepolia"]) {
+    const result = parseUserIntent(phrase);
+    assert.ok(result.ok);
+    assert.equal(result.preview.recipient, BOUND_SMART_WALLET);
   }
 
   const address = "0x255c7fba43736dae87f4ee32620e015f45761e6b";
@@ -290,7 +284,7 @@ test("CCTP batches reject ambiguous, duplicate, and oversized plans", () => {
 });
 
 test("a wallet answer completes the pending bridge recipient question", () => {
-  const first = parseUserIntent("bridge 2 usdc to base");
+  const first = parseUserIntent("bridge 2 usdc to base to an external wallet");
   assert.equal(first.ok, false);
   if (first.ok) return;
   assert.ok(first.draft);
@@ -303,18 +297,10 @@ test("a wallet answer completes the pending bridge recipient question", () => {
   assert.equal(completed.preview.amount, "2");
 });
 
-test("my address completes a pending multi-chain bridge and uses chain wording", () => {
-  const first = parseUserIntent(
+test("multi-chain bridge defaults to my address and uses chain wording", () => {
+  const completed = parseUserIntent(
     "split 10 USDC in half and bridge to Avalanche Fuji and Base Sepolia",
   );
-  assert.equal(first.ok, false);
-  if (first.ok) return;
-  assert.ok(first.draft);
-  assert.equal(first.draft?.batch?.length, 2);
-  assert.ok(first.draft?.batch?.every((recipient) => recipient.name === ""));
-  assert.equal(isPendingBridgeRecipientAnswer("my address", first.draft), true);
-
-  const completed = parseUserIntent("my address", first.draft);
   assert.equal(completed.ok, true);
   if (!completed.ok) return;
   assert.equal(completed.preview.recipient, "2 chains");
@@ -485,7 +471,7 @@ test("a failed CCTP batch retry resumes the recorded batch instead of creating n
   assert.match(retry.preview.riskWarning ?? "", /does not burn.*second time/i);
 });
 
-test("Damian accepts at least one thousand safe equal and fixed CCTP batch phrasings", () => {
+test("Damian preserves explicit batch bridges and same-network send wording", () => {
   const prefixes = ["", "Please ", "Kindly ", "Could you ", "I need you to "];
   const verbs = [
     "bridge",
@@ -531,7 +517,9 @@ test("Damian accepts at least one thousand safe equal and fixed CCTP batch phras
         );
         assert.equal(result.ok, true, `${prefix}${verb} ${form}`);
         if (!result.ok) continue;
-        assert.equal(result.preview.action, "bridgeUSDC");
+        const directSend = ["send", "transfer", "forward", "remit"].includes(verb);
+        assert.equal(result.preview.action, directSend ? "sendUSDC" : "bridgeUSDC");
+        if (directSend) assert.equal(result.preview.sourceChain, "Polygon_Amoy_Testnet");
         assert.equal(result.preview.amount, "6");
         assert.equal(result.preview.batch?.length, 3);
         checked += 1;
@@ -651,23 +639,22 @@ test("swap previews never invent an output amount before the server quote", () =
   assert.equal(result.preview.steps[0].kind, "swap");
 });
 
-test("swap and bridge retains the stated chain and asks only for the recipient", () => {
+test("swap and bridge retains the stated chain and defaults to the account wallet", () => {
   const result = parseUserIntent(
     "I would like to swap 2 EURC to USDC, then bridge 2 USDC to Base",
   );
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.match(result.message, /who should receive the USDC on Base Sepolia/i);
-  assert.equal(result.draft?.action, "swapAndBridge");
-  assert.equal(result.draft?.destinationChain, "Base_Sepolia");
-  assert.equal(result.draft?.amount, "2");
-  assert.equal(result.draft?.totalAmount, "2");
-  assert.deepEqual(result.draft?.steps.map((step) => step.kind), ["swap", "bridge"]);
+  assert.ok(result.ok);
+  assert.equal(result.preview.recipient, BOUND_SMART_WALLET);
+  assert.equal(result.preview.action, "swapAndBridge");
+  assert.equal(result.preview.destinationChain, "Base_Sepolia");
+  assert.equal(result.preview.amount, "2");
+  assert.equal(result.preview.totalAmount, "2");
+  assert.deepEqual(result.preview.steps.map((step) => step.kind), ["swap", "bridge"]);
 });
 
 test("swap and bridge accepts my wallet as the recipient follow up", () => {
   const first = parseUserIntent(
-    "Swap 2 EURC into USDC and then bridge 2 USDC onto Base Sepolia",
+    "Swap 2 EURC into USDC and then bridge 2 USDC onto Base Sepolia to an external wallet",
   );
   assert.equal(first.ok, false);
   if (first.ok || !first.draft) return;

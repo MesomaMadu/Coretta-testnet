@@ -13,8 +13,13 @@ import { detectPromptInjection, validateAmountToken } from "./security";
 import {
   MAX_BATCH_RECIPIENTS,
   resolveCctpEvmTestnetDestination,
+  parseCctpRoute,
 } from "@coretta/shared";
+import { bridgeRecipient, BRIDGE_MOVEMENT, normalizeBridgeAmountWords } from "./bridge-language";
 import { parseTransactionFollowUp } from "./follow-up";
+import { parseNetworkSend } from "./send-language";
+import { splitPaymentInstructions, scopeSwapNetwork } from "./payment-instructions";
+import { isPaymentDiscussion, normalizePaymentLanguage, paymentClarification, compoundPaymentFollowUp } from "./payment-language";
 import {
   accountWalletPlaceholderFromText,
   BOUND_MAIN_WALLET,
@@ -102,8 +107,8 @@ function multiNetworkBridgeDraft(
     amount: plan.total,
     asset: "USDC",
     sponsorship: "user-paid",
-    network: `Arc Testnet to ${destinationLabels.join(", ")}`,
-    sourceChain: "Arc_Testnet",
+    network: `${plan.sourceChainLabel} to ${destinationLabels.join(", ")}`,
+    sourceChain: plan.sourceChain,
     destinationChain: plan.destinationChains[0],
     destinationChainLabel: `${chainCount} destination chains`,
     executionPath: `CCTP across ${chainCount} chains`,
@@ -150,9 +155,25 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     return { ok: false, reason: "blocked", message: injection };
   }
 
-  const text = input
+  if (isPaymentDiscussion(input)) {
+    return { ok: false, reason: "ambiguous", requiresClarification: false,
+      message: "No payment has been prepared. Are you asking how this works, or would you like a preview to review?" };
+  }
+  let text = normalizePaymentLanguage(normalizeBridgeAmountWords(input))
     .trim()
     .replace(/^(?:(?:please|kindly|could\s+you|can\s+you(?:\s+please)?|would\s+you(?:\s+please)?|i\s+need\s+you\s+to)\s+)+/i, "");
+  const instructions = splitPaymentInstructions(text);
+  if (instructions) {
+    return { ok: false, reason: "ambiguous", requiresClarification: true,
+      ...(instructions.length <= 20 ? { instructions } : {}),
+      message: instructions.length > 20
+        ? "Please split this into requests of at most 20 separate actions."
+        : `You requested ${instructions.length} separate actions:\n\n${instructions.map((instruction, index) => `${index + 1}. ${instruction}`).join("\n")}\n\nWhich part should I prepare first? You can say “do the first part” or choose its number. Each part gets its own preview and confirmation.`,
+    };
+  }
+  const swapNetwork = scopeSwapNetwork(text);
+  if (swapNetwork.error) return { ok: false, reason: "unsupported", requiresClarification: true, message: swapNetwork.error };
+  text = swapNetwork.text;
   const lower = text.toLowerCase();
 
   if (/\bUSDT\b/i.test(text)) {
@@ -160,8 +181,15 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
   }
   const followUp = parseTransactionFollowUp(text, previous);
   if (followUp) return followUp;
+  const compound = compoundPaymentFollowUp(text, previous);
+  if (compound) return parseUserIntent(compound);
+  const missingField = paymentClarification(text);
+  if (missingField) return { ok: false, reason: "ambiguous", requiresClarification: true, message: missingField };
 
-  const cctpDestination = resolveCctpEvmTestnetDestination(text);
+  const route = parseCctpRoute(text);
+  const networkSend = parseNetworkSend(text, (cleaned) => parseUserIntent(cleaned));
+  if (networkSend) return networkSend;
+  const cctpDestination = route.destinations[0]?.chain ?? null;
   const swapLeg =
     /(?:convert|swap|exchange)\s+(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)\s+(?:to|into|for)\s+(USDC|EURC)/i.exec(
       text,
@@ -178,8 +206,12 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
   if (
     swapLeg &&
     bridgeAfterSwap &&
-    (Boolean(cctpDestination) || explicitlyCrossChainAfterSwap)
+    (Boolean(cctpDestination && cctpDestination.id !== route.source.id) || explicitlyCrossChainAfterSwap)
   ) {
+    if (route.error || route.source.id !== "Arc_Testnet") {
+      return { ok: false, reason: "unsupported", requiresClarification: true,
+        message: route.error ?? "Swaps currently run on Arc Testnet. Bridge to Arc first, then request the swap." };
+    }
     const amount = parseAmount(swapLeg[1]);
     const from = swapLeg[2].toUpperCase() as AssetSymbol;
     const to = swapLeg[3].toUpperCase() as AssetSymbol;
@@ -249,14 +281,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         message: "Which supported EVM testnet should receive the USDC? For example, Base Sepolia or Arbitrum Sepolia.",
       };
     }
-    const parsedRecipient = parseRecipient(afterSwap);
-    const recipient =
-      parsedRecipient &&
-      (/^0x[a-fA-F0-9]{40}$/.test(parsedRecipient) ||
-        parsedRecipient === BOUND_MAIN_WALLET ||
-        parsedRecipient === BOUND_SMART_WALLET)
-        ? parsedRecipient
-        : null;
+    const recipient = bridgeRecipient(afterSwap);
     const draft: TransactionDraft = {
       action: "swapAndBridge",
       recipient: recipient ?? "",
@@ -298,18 +323,19 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     return { ok: true, preview: draft };
   }
   const bridgeLanguage =
-    /\b(?:bridge|cctp|cross[-\s]?chain)\b/i.test(text) ||
-    (Boolean(cctpDestination) &&
-      /\b(?:send|transfer|move|route|forward|distribute|split|divide|share|spread|allocate|pay|remit)\b/i.test(text) &&
-      /\b(?:from\s+arc|to|into|onto|on)\b/i.test(text));
+    /\b(?:bridge|bridging|cctp|cross[-\s]?chain)\b/i.test(text) ||
+    (Boolean(cctpDestination && cctpDestination.id !== route.source.id) &&
+      BRIDGE_MOVEMENT.test(text) &&
+      (route.explicitSource || /\b(?:from\s+arc|to|into|onto|on)\b/i.test(text)));
   if (bridgeLanguage) {
-    const amountToken = text.match(/(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)\b/i);
+    if (route.error) return { ok: false, reason: "ambiguous", requiresClarification: true, message: route.error };
+    const amountToken = text.match(/(?<![\w.\-])(\d+(?:\.\d+)?)\s*(USDC|EURC)\b/i);
     if (/\d+(?:\.\d{1,6})?\s*EURC\b/i.test(text)) {
       return {
         ok: false,
         reason: "unsupported",
         requiresClarification: true,
-        message: "CCTP carries USDC. Swap EURC to USDC first, then state the destination EVM testnet and wallet address.",
+        message: "Coretta's installed bridge integration supports USDC. Circle has introduced EURC CCTP on Ethereum and Base, but Arc EURC bridging isn't verified or enabled here. You can send or swap EURC on Arc, or explicitly swap it to USDC before bridging.",
       };
     }
     const amount = amountToken ? parseAmount(amountToken[1]) : null;
@@ -394,8 +420,8 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
           amount: batchAllocation.total,
           asset: "USDC",
           sponsorship: "user-paid",
-          network: `Arc Testnet → ${cctpDestination.label}`,
-          sourceChain: "Arc_Testnet",
+          network: `${route.source.label} → ${cctpDestination.label}`,
+          sourceChain: route.source.id,
           destinationChain: cctpDestination.id,
           destinationChainLabel: cctpDestination.label,
           executionPath: `CCTP batch → ${cctpDestination.label}`,
@@ -417,14 +443,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         },
       };
     }
-    const parsedBridgeRecipient = parseRecipient(text);
-    const recipient =
-      parsedBridgeRecipient &&
-      (/^0x[a-fA-F0-9]{40}$/.test(parsedBridgeRecipient) ||
-        parsedBridgeRecipient === BOUND_MAIN_WALLET ||
-        parsedBridgeRecipient === BOUND_SMART_WALLET)
-        ? parsedBridgeRecipient
-        : null;
+    const recipient = bridgeRecipient(text);
     if (!recipient) {
       const draft: TransactionDraft = {
         action: "bridgeUSDC",
@@ -432,8 +451,8 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         amount,
         asset: "USDC",
         sponsorship: "user-paid",
-        network: `Arc Testnet to ${cctpDestination.label}`,
-        sourceChain: "Arc_Testnet",
+        network: `${route.source.label} to ${cctpDestination.label}`,
+        sourceChain: route.source.id,
         destinationChain: cctpDestination.id,
         destinationChainLabel: cctpDestination.label,
         executionPath: `CCTP to ${cctpDestination.label}`,
@@ -464,8 +483,8 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         amount,
         asset: "USDC",
         sponsorship: "user-paid",
-        network: `Arc Testnet → ${cctpDestination.label}`,
-        sourceChain: "Arc_Testnet",
+        network: `${route.source.label} → ${cctpDestination.label}`,
+        sourceChain: route.source.id,
         destinationChain: cctpDestination.id,
         destinationChainLabel: cctpDestination.label,
         executionPath: `CCTP → ${cctpDestination.label}`,
@@ -572,7 +591,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         asset: from,
         receiveAsset: to,
         swapRoute: `${from} → ${to}`,
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: "Swap → recipient payment",
         batch,
@@ -625,7 +644,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         asset: from,
         receiveAsset: to,
         swapRoute: `${from} → ${to}`,
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: "Swap on Arc Testnet",
         steps: swapSteps(from, to),
@@ -677,7 +696,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         totalAmount: multi.total,
         recipientCount: n,
         riskWarning,
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: `Batch → ${n} wallets · ${summary}`,
         steps: sendSteps(multi.asset, `${n} recipients`, n),
@@ -719,7 +738,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         recipient,
         amount,
         asset,
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: "Smart wallet -> Paymaster -> Bundler -> Arc",
         steps: sendSteps(asset, recipient),
@@ -768,7 +787,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         recipient,
         amount,
         asset,
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: "Smart wallet → Paymaster → Bundler → Arc",
         steps: sendSteps(asset, recipient),
@@ -790,7 +809,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         recipient,
         amount,
         asset: "EURC",
-        sponsorship: "sponsored",
+        sponsorship: "unknown",
         network: "Arc Testnet",
         executionPath: "Smart wallet → Paymaster → Bundler → Arc",
         steps: sendSteps("EURC", recipient),

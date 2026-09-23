@@ -12,12 +12,16 @@ import {
   CCTP_EVM_TESTNET_DESTINATIONS,
   CCTP_RECOVERY_ATTEMPT_LIMIT,
   CCTP_SOURCE_CHAIN,
+  supportsCctpScaDestination,
   formatMicroToUsdc,
   parseUsdcToMicro,
   type CctpEvmTestnetChainId,
 } from "@coretta/shared";
 import { config } from "../config.js";
 import { log } from "../lib/log.js";
+import { summarizeCctpFees, cctpUsdcFeeCeiling } from "./cctp-fees.js";
+import { runGuardedPayment } from "./payment-guard.js";
+import { issuePaymentQuote, verifyPaymentQuote } from "../lib/payment-quote.js";
 
 const circleRequire = createRequire(import.meta.url);
 
@@ -143,6 +147,32 @@ export function listCctpEvmTestnetDestinations() {
     ];
   });
 }
+
+export function listCctpSources() {
+  return CCTP_EVM_TESTNET_DESTINATIONS.filter((chain) =>
+    supportsCctpScaDestination(chain.id) && appKitChains().some((runtime) =>
+      runtime.type === "evm" && runtime.isTestnet && runtime.chain === chain.id && runtime.cctp?.contracts?.v2,
+    ),
+  ).map(({ id, label }) => ({ id, label }));
+}
+
+export function isCctpRouteAvailable(source: string, destination: string) {
+  return source !== destination && listCctpSources().some((chain) => chain.id === source) &&
+    listCctpEvmTestnetDestinations().some((chain) => chain.id === destination);
+}
+
+type CctpBridgeInput = {
+  userId?: string;
+  idempotencyKey?: string;
+  quoteToken?: string;
+  quoteAcceptedAt?: Date;
+  maximumFee?: string;
+  walletAddress: string;
+  sourceChain: CctpEvmTestnetChainId;
+  destinationChain: CctpEvmTestnetChainId;
+  recipientAddress: string;
+  amount: string;
+};
 
 function listCctpBalanceChains() {
   const source = getCctpChainDefinition(CCTP_SOURCE_CHAIN);
@@ -307,20 +337,15 @@ function createAdapter() {
   });
 }
 
-function bridgeParams(input: {
-  walletAddress: string;
-  destinationChain: CctpEvmTestnetChainId;
-  recipientAddress: string;
-  amount: string;
-}) {
+export function bridgeParams(input: CctpBridgeInput) {
   const supported = listCctpEvmTestnetDestinations().some(
     (chain) => chain.id === input.destinationChain,
   );
-  if (!supported) throw new Error("CCTP_ROUTE_UNAVAILABLE");
+  if (!supported || !isCctpRouteAvailable(input.sourceChain, input.destinationChain)) throw new Error("CCTP_ROUTE_UNAVAILABLE");
   return {
     from: {
       adapter: createAdapter(),
-      chain: CCTP_SOURCE_CHAIN,
+      chain: input.sourceChain,
       address: input.walletAddress,
     },
     to: {
@@ -330,24 +355,19 @@ function bridgeParams(input: {
     },
     amount: input.amount,
     token: "USDC" as const,
-    config: { transferSpeed: "FAST" as const },
+    config: { transferSpeed: "FAST" as const, ...(input.maximumFee ? { maxFee: input.maximumFee } : {}) },
   };
 }
 
-function cctpProviderParams(input: {
-  walletAddress: string;
-  destinationChain: CctpEvmTestnetChainId;
-  recipientAddress: string;
-  amount: string;
-}): CctpProviderBridgeParams {
+export function cctpProviderParams(input: CctpBridgeInput): CctpProviderBridgeParams {
   const supported = listCctpEvmTestnetDestinations().some(
     (chain) => chain.id === input.destinationChain,
   );
-  if (!supported) throw new Error("CCTP_ROUTE_UNAVAILABLE");
+  if (!supported || !isCctpRouteAvailable(input.sourceChain, input.destinationChain)) throw new Error("CCTP_ROUTE_UNAVAILABLE");
   return {
     source: {
       adapter: createAdapter(),
-      chain: getCctpChainDefinition(CCTP_SOURCE_CHAIN),
+      chain: getCctpChainDefinition(input.sourceChain),
       address: input.walletAddress,
     },
     destination: {
@@ -357,36 +377,33 @@ function cctpProviderParams(input: {
     },
     amount: parseUsdcToMicro(input.amount).toString(),
     token: "USDC" as const,
-    config: { transferSpeed: "FAST" as const },
+    config: { transferSpeed: "FAST" as const, ...(input.maximumFee ? { maxFee: parseUsdcToMicro(input.maximumFee).toString() } : {}) },
   } as unknown as CctpProviderBridgeParams;
 }
 
-export async function estimateCctpBridge(input: {
-  walletAddress: string;
-  destinationChain: CctpEvmTestnetChainId;
-  recipientAddress: string;
-  amount: string;
-}) {
+export async function estimateCctpBridge(input: CctpBridgeInput) {
   const { AppKit } = getSdk();
   const estimate = await new AppKit().estimateBridge(bridgeParams(input));
-  const feeTotal = estimate.fees.reduce((total, fee) => {
-    const parsed = fee.amount === null ? NaN : Number(fee.amount);
-    return Number.isFinite(parsed) ? total + parsed : total;
-  }, 0);
+  const maximumFee = formatMicroToUsdc(cctpUsdcFeeCeiling(estimate.fees));
   return {
     amount: estimate.amount,
-    feeTotal: feeTotal.toFixed(6).replace(/\.?0+$/, "") || "0",
+    ...summarizeCctpFees(estimate.fees),
+    feeTotal: maximumFee,
     fees: estimate.fees.map((fee) => ({
       type: fee.type,
       token: fee.token,
       amount: fee.amount,
     })),
     quotedAt: new Date().toISOString(),
+    ...(input.userId ? issuePaymentQuote(config.sessionSecret, { userId: input.userId, kind: "bridge",
+      request: bridgeQuoteRequest(input), maximumFee }) : {}),
   };
 }
 
 export async function estimateCctpBridgeBatch(input: {
+  userId?: string;
   walletAddress: string;
+  sourceChain: CctpEvmTestnetChainId;
   recipients: Array<{
     recipientAddress: string;
     amount: string;
@@ -400,7 +417,9 @@ export async function estimateCctpBridgeBatch(input: {
       ...(await Promise.all(
         chunk.map((recipient) =>
           estimateCctpBridge({
+            userId: input.userId,
             walletAddress: input.walletAddress,
+            sourceChain: input.sourceChain,
             destinationChain: recipient.destinationChain,
             recipientAddress: recipient.recipientAddress,
             amount: recipient.amount,
@@ -415,6 +434,7 @@ export async function estimateCctpBridgeBatch(input: {
   );
   return {
     feeTotal: formatMicroToUsdc(feeTotalMicro),
+    ...summarizeCctpFees(estimates.flatMap((estimate) => estimate.fees)),
     quotedAt: new Date().toISOString(),
     legs: estimates.map((estimate, index) => ({
       recipientAddress: input.recipients[index].recipientAddress,
@@ -422,23 +442,45 @@ export async function estimateCctpBridgeBatch(input: {
       destinationChain: input.recipients[index].destinationChain,
       feeTotal: estimate.feeTotal,
       fees: estimate.fees,
+      quoteToken: estimate.quoteToken,
+      expiresAt: estimate.expiresAt,
     })),
   };
 }
 
-export async function executeCctpBridge(input: {
-  walletAddress: string;
-  destinationChain: CctpEvmTestnetChainId;
-  recipientAddress: string;
-  amount: string;
-}): Promise<CircleAppKit.BridgeResult> {
-  log.info("cctp", "Executing Arc Testnet CCTP bridge", {
+function bridgeQuoteRequest(input: CctpBridgeInput) {
+  return { walletAddress: input.walletAddress.toLowerCase(), sourceChain: input.sourceChain,
+    destinationChain: input.destinationChain, recipientAddress: input.recipientAddress.toLowerCase(),
+    amount: formatMicroToUsdc(parseUsdcToMicro(input.amount)) };
+}
+
+export function validateCctpQuote(input: CctpBridgeInput) {
+  if (!input.userId) throw new Error("PAYMENT_IDENTITY_REQUIRED");
+  const quote = verifyPaymentQuote(config.sessionSecret, input.quoteToken, {
+    userId: input.userId, kind: "bridge", request: bridgeQuoteRequest(input),
+  }, input.quoteAcceptedAt?.getTime());
+  if (!quote.maximumFee) throw new Error("QUOTE_FEE_MISSING");
+  return quote;
+}
+
+export async function executeCctpBridge(input: CctpBridgeInput): Promise<CircleAppKit.BridgeResult> {
+  if (!input.userId || !input.idempotencyKey) throw new Error("PAYMENT_IDENTITY_REQUIRED");
+  const quote = validateCctpQuote(input);
+  log.info("cctp", "Executing CCTP bridge", {
+    sourceChain: input.sourceChain,
     destinationChain: input.destinationChain,
     amount: input.amount,
     recipient: `${input.recipientAddress.slice(0, 6)}…${input.recipientAddress.slice(-4)}`,
   });
-  const result = await createCctpProvider().bridge(cctpProviderParams(input));
-  return Object.assign(result, { corettaAmountFormat: "micro" as const }) as unknown as CircleAppKit.BridgeResult;
+  return runGuardedPayment({ userId: input.userId, idempotencyKey: input.idempotencyKey, kind: "bridge",
+    asset: "USDC", amount: input.amount, sourceChain: input.sourceChain, destinationChain: input.destinationChain,
+    recipientAddress: input.recipientAddress }, async () => {
+      const result = await createCctpProvider().bridge(cctpProviderParams({ ...input, maximumFee: quote.maximumFee }));
+      return Object.assign(result, { corettaAmountFormat: "micro" as const }) as unknown as CircleAppKit.BridgeResult;
+    }, (result) => { const summary = summarizeBridgeResult(result); return {
+      status: summary.state === "success" ? "COMPLETE" : summary.state === "error" ? "FAILED" : "PENDING",
+      txHash: summary.destinationTxHash ?? summary.sourceTxHash,
+    }; });
 }
 
 export async function retryCctpBridge(

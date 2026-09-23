@@ -142,8 +142,7 @@ export function composeDamianResponse(
       ],
       seed,
     );
-    if (length === "brief") return opening;
-    return `${opening} Nothing executes until you confirm.`;
+    return opening;
   }
 
   if (request.event === "preview_ready") {
@@ -156,12 +155,12 @@ export function composeDamianResponse(
       seed,
     );
     if (length === "brief") {
-      return `${intro}\n\n${request.facts.details.join("\n")}\n\nNothing executes until you confirm.`;
+      return `${intro}\n\n${request.facts.details.join("\n")}`;
     }
     const safety =
       length === "detailed"
-        ? "Check every amount, asset, recipient, and the Arc Testnet network. Any change requires a new locked preview. Nothing executes until you confirm."
-        : "Review the locked card below. Nothing executes until you confirm.";
+        ? "Check every amount, asset, recipient, and the selected network. Any change requires a new locked preview."
+        : "Review the locked card below.";
     return `${intro}\n\n${request.facts.details.join("\n")}\n\n${safety}`;
   }
 

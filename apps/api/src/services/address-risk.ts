@@ -60,7 +60,7 @@ export async function assessEvmRecipient(input: {
   }
 
   const knownWallet = await prisma.wallet.findFirst({
-    where: { OR: [{ scaAddress: address }, { ownerAddress: address }] },
+    where: { OR: [{ scaAddress: { equals: address, mode: "insensitive" } }, { ownerAddress: { equals: address, mode: "insensitive" } }] },
     select: { id: true },
   });
   if (knownWallet) {

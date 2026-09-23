@@ -142,6 +142,12 @@ npx prisma migrate deploy --schema packages/db/prisma/schema.prisma
 All Coretta tables in Supabase's exposed `public` schema have RLS enabled. The
 `anon` and `authenticated` database roles have no table access because Coretta
 uses Prisma from the API server instead of querying Supabase from the browser.
+HTTP database work switches to the non-login, non-bypass `coretta_request`
+role inside each transaction. A verified server session supplies its user context.
+The six payment-tracking tables enforce owner/participant policies, including
+queries through relations and raw SQL. Missing context denies access to those
+tables. Startup checks that this isolation is active. Other tables retain
+server-side authorization, and explicitly scoped recovery jobs remain privileged.
 Any future browser-facing table must receive explicit grants, matching RLS
 policies, and access tests in the same migration.
 

@@ -6,6 +6,11 @@ import { useProfile } from "@/hooks/useProfile";
 import { WalletSessionProvider } from "@/hooks/useWalletSession";
 import OnboardingFlow from "./OnboardingFlow";
 
+function appReturnPath() {
+  const fragment = window.location.hash;
+  return `/app${/^#request=[A-Za-z0-9_-]{43}$/.test(fragment) ? fragment : ""}`;
+}
+
 export default function OnboardingPage() {
   return (
     <WalletSessionProvider autoVerify={false}>
@@ -25,7 +30,7 @@ function OnboardingPageContent() {
   const onboardingComplete = hydrated && profile.onboardingVersion >= 1;
 
   useEffect(() => {
-    if (onboardingComplete) router.replace("/app");
+    if (onboardingComplete) router.replace(appReturnPath());
   }, [onboardingComplete, router]);
 
   if (!hydrated || onboardingComplete) {
@@ -37,7 +42,7 @@ function OnboardingPageContent() {
       open
       onComplete={() => {
         completeOnboarding();
-        router.replace("/app");
+        router.replace(appReturnPath());
       }}
       onEmailLinked={linkEmail}
     />
