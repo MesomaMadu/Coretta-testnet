@@ -1,21 +1,5 @@
 @import "tailwindcss";
 
-/* TT Norms Pro — place files in public/fonts/ for local load; falls back gracefully */
-@font-face {
-  font-family: "TT Norms Pro";
-  src: url("/fonts/tt-norms-pro-regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "TT Norms Pro";
-  src: url("/fonts/tt-norms-pro-semibold.woff2") format("woff2");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-
 @theme {
   --font-sans: "TT Norms Pro", "Google Sans Flex", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-raleway: "TT Norms Pro", "Google Sans Flex", ui-sans-serif, system-ui, sans-serif;

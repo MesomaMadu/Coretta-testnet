@@ -1,5 +1,5 @@
 # Coretta overview
-Updated 13 September 2026. App changes still describe the local testing workspace, not a new production release. The six-table RLS security migration has now been applied to the configured Supabase database. GitHub publication, Vercel deployment, and the other feature migrations remain pending.
+Updated 14 December 2026. The December changes described here are available for local testing. They haven't been deployed.
 
 ## What Coretta is and why it exists
 
@@ -58,7 +58,7 @@ The conversation layer combines rule-based payment parsing with optional model-b
 
 Twenty language choices were added to the original English, Spanish, French, Hindi, Chinese, and Japanese: Yoruba, Igbo, Hausa, Nigerian Pidgin, Swahili, Arabic, Portuguese, German, Italian, Dutch, Turkish, Korean, Indonesian, Vietnamese, Thai, Bengali, Urdu, Russian, Ukrainian, and Amharic. These cover the existing translated interface keys and voice locale selection. They do not mean every screen or payment command is fully localized. Arabic and Urdu use right-to-left layout. Voice availability also depends on the browser.
 
-Gateway currently shows separate confirmed and pending unified USDC balances. Depositing and spending through Gateway remain disabled. Coretta Earn powered by Aave remains a proposal and has not been added.
+Gateway currently shows separate confirmed and pending unified USDC balances. Depositing and spending through Gateway remain disabled. Earn and Coretta Markets are described below.
 
 ### Architecture in plain language
 
@@ -98,17 +98,50 @@ Email-only managed-wallet users authorize through their authenticated session an
 
 12. Security and diagnostics. Production startup rejects unsafe defaults and missing security configuration. Quote tampering, authorization replay, account ownership, concurrent reservations, uncertain outcomes, and payment-request races have regression coverage. Generated language suites include 46,080 send cases and 23,040 swap cases, alongside the existing bridge corpus. These are parser checks, not model training or a guarantee of perfect understanding.
 
-## EURC and proposed Earn
+## Bridges and EURC
 
-Circle announced EURC CCTP support on 2 September 2026, starting with Ethereum and Base. Coretta's installed App Kit 1.13.0 bridge interface still accepts USDC only. This doesn't establish Arc EURC CCTP or EURC gas support, so those weren't enabled. Source: [Circle's EURC announcement](https://www.circle.com/blog/cctp-extends-circles-crosschain-trust-layer-to-eurc).
+Coretta uses Circle App Kit 1.24.1 and CCTP v2 for USDC. The local registry has nine managed source networks and 22 forwarding destinations, including Cronos, Plasma and X Layer. A route must still pass a live quote and wallet checks. [Circle announced EURC support](https://www.circle.com/blog/cctp-extends-circles-crosschain-trust-layer-to-eurc) for selected routes. Coretta hasn't enabled EURC bridging or EURC gas payments.
 
-Coretta Earn powered by Aave is proposed, not implemented. A supply-and-withdraw-only interface would keep borrowing controls out of Coretta, but supplied assets still enter lending pools. Rates vary and withdrawals depend on available liquidity. Smart-contract, asset, governance, and fee risks remain. Sources: [Aave supplying](https://aave.com/help/supplying/supply-tokens), [Aave withdrawals](https://aave.com/help/supplying/withdraw-tokens).
+## Coretta Earn
 
-Before implementing Earn, choose and verify the exact market, network, token, and protocol version. Use strict supply/withdraw-only server permissions, bounded approvals, live sourced rates, separate Earn and spendable balances, and confirmation for each action. Damian should explain verified facts and prepare previews without promising returns. Testnet rates must never be marketed as real earnings. Suggested warning: "Returns vary and aren't guaranteed. Your assets enter Aave lending pools and may lose value. Withdrawals depend on available liquidity, and network fees apply."
+Open Earn to see Aave's current variable supply rate, your available test tokens and what you've already supplied. APY estimates a year of growth if the rate stays the same and interest compounds. Test funds have no cash value.
+
+1. Earn uses [Aave V3 on Ethereum Sepolia](https://github.com/aave-dao/aave-address-book/blob/main/src/AaveV3Sepolia.sol). It requires Aave's test USDC and Sepolia ETH for fees. Circle USDC has a different contract and cannot fund this reserve.
+2. Read the warning and choose an amount up to 100 test USDC. Review the network fee and approve only that amount. Approval gives the pool permission to use the tokens. Supplying them needs a separate confirmation. Revoke an unused permission before changing the amount.
+3. The server checks Guard, balances, allowance, the market, quote expiry and fee ceiling. A pending action needs verification before another starts. Completion requires a matching on-chain event.
+4. Withdraw to your own wallet, subject to available liquidity. There are no borrowing controls. [Supplying](https://aave.com/help/supplying/supply-tokens) still places funds in a lending pool. Rates change and [withdrawals](https://aave.com/help/supplying/withdraw-tokens) depend on liquidity. Smart contract failures and asset losses are possible.
+
+### Ask Damian inside Earn
+
+Use a suggested question or type your own. Ask “What is APY?” for a definition, then “What about mine?” to check the current rate. Ask “My balance” to separate available tokens from supplied tokens. Damian can explain approval, withdrawal, risk, gas and your latest receipt. He cannot infer how much interest you've earned from the current balance alone.
+
+Personal answers require sign-in and a verified market read. The block number identifies the snapshot used for that answer. Ask again for a new reading. The panel keeps the last six exchanges while open. Clear it with the close button or leave Earn. It doesn't change a pending review, accept risk, sign or submit anything.
+
+## Coretta Markets
+
+Open Markets from the dashboard to compare BTC, ETH, SOL, EURC, USDC and USDT. Switch the pool selector between Solana, Ethereum, Base and Arbitrum. The three EVM networks show WETH paired with native USDC. The Solana fee and account-rent estimates apply only to Solana. Each pool link opens the corresponding network on GeckoTerminal.
+
+Open [the local market monitor](http://localhost:3000/intelligence) or ask Damian, “Compare Solana fees.” Enter the number of tokens. CoinGecko prices estimate the dollar value a recipient gets. Solana supplies a base fee estimate and the refundable deposit needed if a new token account is required. The dashboard checks both token addresses for SOL/USDC and USDT/USDC pools. These are mainnet observations only. Coretta doesn't send or trade on Solana through this feature.
+
+Choose a deviation from one dollar and a maximum base fee. Start watching to check each condition separately about once a minute while the page stays open. Missing or stale inputs suspend affected alerts. Closing the tab ends monitoring.
+
+### Token charts in Damian
+
+Ask “What's the price of Bitcoin today?” for a USD quote and a 24-hour chart. Follow with “What about ETH?” to change tokens. Say “price only” or “no chart” to skip the chart. CoinGecko may rate-limit requests or lack a fresh price. A quote and a chart can be available independently.
+
+Ask “Show the SOL chart for 7 days” or “Plot ETH for 24 hours”. Damian displays one token at a time in US dollars. You can switch between 24 hours, 7 days, 30 days and 90 days. Move the slider to check a historical price and its time. The card also shows the latest price, percentage change, high and low for the selected period.
+
+Coretta maps familiar tickers to specific CoinGecko IDs and searches CoinGecko for other names and symbols. When several search results match, check the name and ID before choosing one. A search result doesn't establish that a token is safe or supported for payments.
+
+The chart checks for updates every minute while visible. CoinGecko may publish prices less often, so check the displayed timestamp. If a refresh fails, the card marks the previously loaded data. Use Refresh to try again. Opening a chart never places a trade or signs a payment.
+
+## Damian's December conversation update
+
+Try “I want to send John some money”, “50 USDC”, “What's my balance?” and “Make it 70 instead.” Damian can keep an unfinished named send across interruptions and reloads within 30 minutes. A name still needs a verified recipient. Cancellation clears the draft and reloading never confirms payment. History answers use settled transfers. Optional model suggestions are checked against the user's words and cannot sign or submit payments. Topic summaries depend on memory preferences.
 
 ## What still needs validation
 
-Live provider settlement, gas sponsorship, liquidity, and every route haven't been certified by mock tests. Full Gateway execution, all-provider recovery, feature migration/backfill, serverless recovery scheduling, and complete accessibility/localization remain outstanding. The user lifted the six-table RLS hold on 13 September, and that security migration was applied and checked. Earn wasn't added.
+Live provider settlement, gas sponsorship, liquidity, and every route haven't been certified by mock tests. Full Gateway execution, all-provider recovery, feature migration/backfill, serverless recovery scheduling, and complete accessibility/localization remain outstanding. Earn is available locally for testnet evaluation. Its signed transactions still need end-to-end validation.
 
 ## Keeping this reference current
 
@@ -126,6 +159,6 @@ Read-only email questions query verified Coretta email identities and active val
 
 Current limits: non-Arc multi-recipient sends need separate previews. Existing Arc and bridge batch paths remain. The new send path doesn't promise gas sponsorship and needs sufficient native gas. Live provider settlement hasn't been exercised in these tests. The local database is isolated and does not establish registration status in production.
 
-Validation: 27 existing API tests, 81 parser/profile/chat tests, and 13 local payment-control tests passed across the completed runs. The added generated same-network send suite covers more than 10,000 phrases. API and frontend type checks passed. A real browser read-only email lookup reached the local API and rendered its unresolved result without creating a wallet or payment. Earn remains proposed and unimplemented.
+Validation: 27 existing API tests, 81 parser/profile/chat tests, and 13 local payment-control tests passed across the completed runs. The added generated same-network send suite covers more than 10,000 phrases. API and frontend type checks passed. A real browser read-only email lookup reached the local API and rendered its unresolved result without creating a wallet or payment.
 
 Update this overview after verified feature changes. Record the date, what users can do, how it works, tests performed, remaining limits, and whether it is local-only or deployed. Preserve the distinction between implemented, partially implemented, proposed, and independently verified.

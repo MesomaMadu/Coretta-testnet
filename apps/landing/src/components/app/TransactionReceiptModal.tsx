@@ -3,6 +3,33 @@
 import { Check, Copy, ExternalLink, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TransactionRecord } from "@/lib/transaction-store";
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
+import { apiFetch, getApiToken } from "@/lib/api";
+
+function BundlerDetails({ id }: { id: string }) {
+  const [value, setValue] = useState("Checking transfer…");
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!getApiToken()) {
+      setValue("Sign in to check this transfer.");
+      return;
+    }
+    void apiFetch<{ id: string; userOpHash?: string | null }>(
+      "/v1/transfers/" + encodeURIComponent(id), { signal: controller.signal },
+    ).then(result => {
+      if (controller.signal.aborted) return;
+      if (result.id !== id || (result.userOpHash != null && !/^0x[\da-f]{64}$/i.test(result.userOpHash))) {
+        setValue("Couldn’t verify this operation.");
+        return;
+      }
+      setValue(result.userOpHash ?? "No user operation hash recorded.");
+    }).catch(() => {
+      if (!controller.signal.aborted) setValue("Couldn’t verify this operation.");
+    });
+    return () => controller.abort();
+  }, [id]);
+  return <ReceiptRow label="Bundler operation" value={value} mono={value.startsWith("0x")} />;
+}
 
 interface Props {
   record: TransactionRecord | null;
@@ -11,6 +38,7 @@ interface Props {
 
 export default function TransactionReceiptModal({ record, onClose }: Props) {
   const [copied, setCopied] = useState(false);
+  const [showBundler] = useDisplayPreference("bundler");
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!record) return;
@@ -46,7 +74,7 @@ export default function TransactionReceiptModal({ record, onClose }: Props) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="transaction-receipt-title"
-        className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -78,6 +106,9 @@ export default function TransactionReceiptModal({ record, onClose }: Props) {
           <ReceiptRow label="Network" value={record.network} />
           <ReceiptRow label="Created" value={new Date(record.timestamp).toLocaleString()} />
           {record.transferId && <ReceiptRow label="Transfer ID" value={record.transferId} mono />}
+          {showBundler && (record.transferId && !record.operationKind
+            ? <BundlerDetails key={record.transferId} id={record.transferId} />
+            : <ReceiptRow label="Bundler operation" value="No Arc transfer ID available for this receipt." />)}
           {record.approvalId && <ReceiptRow label="Approval ID" value={record.approvalId} mono />}
         </dl>
 

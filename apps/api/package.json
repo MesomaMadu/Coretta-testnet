@@ -9,20 +9,21 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@circle-fin/adapter-circle-wallets": "1.7.1",
-    "@circle-fin/adapter-viem-v2": "1.17.0",
-    "@circle-fin/app-kit": "1.13.0",
-    "@circle-fin/developer-controlled-wallets": "10.8.0",
-    "@circle-fin/provider-cctp-v2": "^1.12.0",
-    "@circle-fin/swap-kit": "1.6.0",
+    "@circle-fin/adapter-circle-wallets": "1.11.3",
+    "@circle-fin/adapter-viem-v2": "1.20.6",
+    "@circle-fin/app-kit": "1.24.1",
+    "@circle-fin/developer-controlled-wallets": "10.8.1",
+    "@circle-fin/provider-cctp-v2": "1.14.11",
+    "@circle-fin/swap-kit": "1.9.6",
     "@coretta/chain": "*",
     "@coretta/db": "*",
     "@coretta/shared": "*",
     "@fastify/cors": "^11.0.0",
     "@privy-io/node": "^0.29.0",
+    "@solana/web3.js": "1.98.4",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
-    "viem": "2.56.0",
+    "viem": "2.58.13",
     "zod": "^3.24.2"
   },
   "devDependencies": {

@@ -15,6 +15,7 @@
     "@stripe/stripe-js": "^1.54.2",
     "@tanstack/react-query": "^5.100.14",
     "@walletconnect/ethereum-provider": "^2.23.9",
+    "@walletconnect/logger": "3.0.2",
     "@walletconnect/modal": "^2.7.0",
     "@web3icons/react": "^4.1.21",
     "accounts": "^0.10.7",
@@ -22,14 +23,14 @@
     "clsx": "^2.1.1",
     "framer-motion": "^12.4.7",
     "lucide-react": "^0.475.0",
-    "next": "^16.3.1",
+    "next": "^16.5.1",
     "porto": "^0.2.37",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "tailwind-merge": "^3.0.2",
-    "viem": "2.55.15",
+    "viem": "2.58.13",
     "wagmi": "^3.6.15",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.14",
@@ -40,10 +41,10 @@
     "typescript": "^5.8.2"
   },
   "overrides": {
-    "axios": "1.19.0",
+    "axios": "1.22.0",
     "form-data": "4.0.6",
-    "hono": "4.13.3",
+    "hono": "4.13.16",
     "nanoid": "3.3.18",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   }
 }

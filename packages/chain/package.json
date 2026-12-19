@@ -19,7 +19,7 @@
   "dependencies": {
     "@coretta/shared": "*",
     "permissionless": "^0.2.57",
-    "viem": "^2.23.12"
+    "viem": "2.58.13"
   },
   "devDependencies": {
     "tsx": "^4.19.3",

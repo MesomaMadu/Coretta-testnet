@@ -79,6 +79,8 @@ export function answerDamianProductQuestion(input: string): string | null {
       "4. Split one plan into as many as 20 transfers.",
       "5. Find transaction details, use saved recipients, and look up verified Coretta email wallets without creating an account.",
       "6. Explain routes, limits, and incoming Coretta requests.",
+      "7. Check your Aave test USDC position and variable supply APY in Coretta Earn.",
+      "8. Compare Solana fees, stablecoin prices and liquidity in Coretta Markets.",
       "",
       "Money moves only after you review and confirm a locked preview.",
     ].join("\n");

@@ -1,0 +1,86 @@
+.app-shell {
+  --ink:#28223e; --dim:#746e88; --violet:#6746c5; --mist:#f4f1fc;
+  --line:#eae6f3; --glide:cubic-bezier(.22,1,.36,1);
+  background:#eeeafa; color:var(--ink); color-scheme:light;
+  transition:background-color .68s var(--glide);
+}
+.app-shell[data-view=chat] {background:#f5f3fc}
+.app-shell .workspace-main {background:white; margin:16px 16px 16px 0; border-radius:30px; position:relative}
+.app-shell[data-view=dashboard] .workspace-main {background:transparent; border-radius:0}
+.app-shell .workspace-main > .workspace-enter > .overflow-y-auto {background-color:#faf9fe}
+.app-shell .workspace-main > .workspace-enter > .dashboard-view {background:transparent}
+.app-shell :is(button,summary,select):not(:disabled) {cursor:pointer}
+.app-shell :is(button,a,summary,select,input,textarea) {
+  transition-property:background-color,border-color,color,box-shadow,opacity,translate;
+  transition-timing-function:var(--glide); transition-duration:.48s;
+}
+.app-shell :is(button,a,summary,select):focus-visible {outline:2px solid #8a6de1;outline-offset:-2px}
+.app-shell :is(button,a):not(:disabled):active {translate:0 1px}
+.app-shell :is(input,textarea):not([type=checkbox]):focus-visible {outline-color:#967beb}
+.app-shell .workspace-enter {animation:workspace-in .65s var(--glide) both}
+@keyframes workspace-in {from {opacity:0;transform:translateY(10px)} to {opacity:1;transform:none}}
+.app-shell .workspace-main :is(.bg-black,.bg-\[\#0A0A0A\]) {background-color:#33264e}
+.app-shell .workspace-main input[type=checkbox]:not(.sr-only) {
+  appearance:none; display:inline-grid; place-items:center start; flex:none; width:39px; height:23px;
+  padding:3px; border:0; border-radius:24px; background:#d8d3e6; vertical-align:middle; cursor:pointer;
+}
+.app-shell .workspace-main input[type=checkbox]:not(.sr-only)::before {
+  content:""; width:17px;height:17px; border-radius:50%; background:white;
+  box-shadow:0 2px 5px #2d19542b; transition:transform .5s var(--glide)
+}
+.app-shell .workspace-main input[type=checkbox]:checked {background:#7856d9}
+.app-shell .workspace-main input[type=checkbox]:checked::before {transform:translateX(16px)}
+.app-shell .workspace-main input[type=checkbox]:disabled {opacity:.55;cursor:not-allowed}
+.app-shell .workspace-main input[type=checkbox]:focus-visible {outline:2px solid #8664d6;outline-offset:3px}
+.app-shell details[open] > :not(summary) {animation:workspace-in .5s var(--glide)}
+.app-shell .damian-bubble-user {background:#382b57;color:white;border:0;box-shadow:none}
+.app-shell .damian-bubble-assistant {background:#f5f3fb;color:var(--ink);border:0;box-shadow:none}
+.app-shell .workspace-main :is(.damian-bubble-user,.damian-bubble-assistant) {overflow-wrap:anywhere}
+.workspace-nav {
+  flex:none;display:flex;flex-direction:column;overflow:auto;scrollbar-width:thin;
+  width:clamp(188px,16.5vw,245px);padding:22px clamp(14px,1.45vw,26px) 24px;
+  transition:width .64s var(--glide),padding .64s var(--glide);
+}
+.nav-brand,.nav-brand a,.nav-items,.nav-link,.nav-account a,.nav-identity,.nav-identity button {display:flex;align-items:center}
+.nav-brand {justify-content:space-between;min-height:42px;margin:0 6px clamp(28px,6vh,72px)}
+.nav-brand button {display:flex;align-items:center;font-size:21px;font-weight:700;letter-spacing:-.9px;gap:7px;border-radius:12px;min-height:44px;min-width:44px;justify-content:center;transition:background .45s var(--glide)}
+.nav-brand button svg {color:var(--violet)}
+.nav-items {flex-direction:column;gap:7px;flex:1;align-items:stretch}
+.nav-link,.nav-account a {position:relative;gap:13px;border-radius:16px;min-height:46px;padding:0 15px;font-size:14px;font-weight:500;color:#635c79;isolation:isolate}
+.nav-link > span:not(.nav-highlight),.nav-brand a,.nav-account {white-space:nowrap}
+.nav-link[aria-pressed=true] {font-weight:600;color:#5737ae}
+.nav-highlight {position:absolute;inset:0;z-index:-1;border-radius:16px;background:white;box-shadow:0 3px 12px #4b2f9210}
+.nav-unread {margin-left:auto;background:#744fcb;color:white;font-size:10px;padding:2px 6px;border-radius:12px}
+.nav-settings {order:1;margin-top:auto}
+.nav-account {padding-top:5px}
+.nav-account a {font-size:13px}
+.nav-account a > span:first-child {width:18px;text-align:center}
+.nav-identity {gap:5px;justify-content:center;background:#ffffffa6;margin-top:16px;border-radius:15px;padding:0 12px}
+.nav-identity button {min-width:0;font-size:12px;font-weight:600;gap:9px;min-height:46px}
+.nav-identity button:first-child {flex:1}
+.nav-identity svg {flex:none}
+.nav-account small {display:block;color:var(--dim);font-size:10px;margin-top:9px;text-align:center}
+@media(hover:hover){
+  .nav-link:hover,.nav-account a:hover,.nav-brand button:hover {background:#ffffff80;color:#4a328f}
+}
+@media(min-width:768px) {
+ .workspace-nav[data-collapsed=true] {width:80px;padding-inline:14px}
+ .workspace-nav[data-collapsed=true] .nav-label {display:none}
+ .workspace-nav[data-collapsed=true] .nav-brand {flex-direction:column;gap:14px;margin-bottom:24px}
+ .workspace-nav[data-collapsed=true] :is(.nav-link,.nav-account a,.nav-identity button) {justify-content:center;padding-inline:0}
+ .workspace-nav[data-collapsed=true] .nav-unread {position:absolute;top:0;right:0}
+ .workspace-nav[data-collapsed=false] .nav-label {animation:workspace-in .58s var(--glide)}
+}
+@media(max-width:767px) {
+ .app-shell .workspace-main {margin:0 0 calc(66px + env(safe-area-inset-bottom));border-radius:0}
+ .workspace-nav {position:fixed;bottom:0;inset-inline:0;z-index:40;width:100%;padding:8px 6px calc(8px + env(safe-area-inset-bottom));background:#ede7fbdc;backdrop-filter:blur(22px);border-top:1px solid #fff9;overflow:visible}
+ .nav-items {flex-direction:row;gap:3px}
+ .nav-link {flex:1;padding:0;justify-content:center;min-width:0;height:50px}
+ .nav-link svg {width:20px;height:20px}
+ .nav-settings {order:0;margin:0}
+ .nav-unread {position:absolute;top:0;right:1px}
+ .nav-brand,.nav-account,.nav-label {display:none}
+}
+@media(prefers-reduced-motion:reduce) {
+ .app-shell *, .app-shell *::before, .app-shell *::after {animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

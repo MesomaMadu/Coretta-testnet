@@ -20,8 +20,8 @@ export default function HaloUseCases() {
             Use modes
           </h2>
           <p className="max-w-sm text-base leading-relaxed text-black/60">
-            {BRAND_NAME} supports personal payments, group payouts, and cross chain
-            USDC transfers on Arc Testnet.
+            {BRAND_NAME} supports personal payments, group payouts and USDC
+            transfers between supported testnets.
           </p>
         </div>
 
@@ -52,7 +52,7 @@ export default function HaloUseCases() {
             </h3>
             <p className="mb-8 max-w-md text-base text-black/70">
               Send USDC or EURC on Arc, split payments across a group, or bridge USDC
-              to supported EVM testnets with {AGENT_NAME}.
+              between supported EVM testnets with {AGENT_NAME}.
             </p>
             <Link
               href="/app"

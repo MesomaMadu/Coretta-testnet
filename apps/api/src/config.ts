@@ -1,4 +1,5 @@
 import { config as loadEnv } from "dotenv";
+import { arcTestnetRpc } from "@coretta/shared";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateRuntimeSecurity } from "./lib/runtime-security.js";
@@ -28,10 +29,7 @@ export const config = {
     "dev-ai-memory-key-change-me",
   devMode: runtimeSecurity.devMode,
   /** Arc Testnet RPC — prefers ARC_TESTNET_RPC_URL, falls back to RPC_URL */
-  arcRpcUrl:
-    process.env.ARC_TESTNET_RPC_URL ??
-    process.env.RPC_URL ??
-    "https://rpc.testnet.arc.network",
+  arcRpcUrl: arcTestnetRpc(process.env.ARC_TESTNET_RPC_URL ?? process.env.RPC_URL),
   bundlerRpcUrl: process.env.BUNDLER_RPC_URL,
   circleApiKey: process.env.CIRCLE_API_KEY,
   circleEntitySecret: process.env.CIRCLE_ENTITY_SECRET,

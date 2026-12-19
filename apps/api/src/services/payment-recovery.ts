@@ -3,16 +3,19 @@ import { recoverExpiredPaymentClaims } from "./payment-guard.js";
 import { refreshCircleRemittance } from "./orchestrator.js";
 import { smartArrival } from "./smart-arrival.js";
 import { networkSend } from "./network-send.js";
+import { retryDatabaseOperation } from "../lib/database-errors.js";
 let arrivalCursor = "";
 
 /** Reconcile saved submissions only. This worker never calls a payment/signing API. */
 export async function reconcilePaymentRecords() {
-  await recoverExpiredPaymentClaims();
-  const arrivals = await prisma.paymentRequest.findMany({ where: { status: { in: ["PENDING", "SUBMITTING"] }, providerRef: { not: null }, id: { gt: arrivalCursor } }, take: 20, orderBy: { id: "asc" } });
+  // Retry only idempotent database work, never a transfer or provider write.
+  const cutoff = new Date();
+  await retryDatabaseOperation(() => recoverExpiredPaymentClaims(cutoff));
+  const arrivals = await retryDatabaseOperation(() => prisma.paymentRequest.findMany({ where: { status: { in: ["PENDING", "SUBMITTING"] }, providerRef: { not: null }, id: { gt: arrivalCursor } }, take: 20, orderBy: { id: "asc" } }));
   arrivalCursor = arrivals.length === 20 ? arrivals[19].id : "";
   for (const request of arrivals) await smartArrival().reconcile(request.id).catch(() => {});
-  const operations = await prisma.paymentOperation.findMany({ where: { kind: "send", status: { in: ["PENDING", "UNKNOWN"] },
-    providerRef: { not: null } }, orderBy: { updatedAt: "asc" }, take: 20 });
+  const operations = await retryDatabaseOperation(() => prisma.paymentOperation.findMany({ where: { kind: "send", status: { in: ["PENDING", "UNKNOWN"] },
+    providerRef: { not: null } }, orderBy: { updatedAt: "asc" }, take: 20 }));
   for (const operation of operations) {
     if (operation.idempotencyKey.startsWith("network-send:")) {
       await networkSend().reconcile(operation.id, operation.userId).catch(() => {});
@@ -28,8 +31,9 @@ export async function reconcilePaymentRecords() {
     if (!refreshed) continue;
     const status = refreshed.state === "SETTLED" ? "COMPLETE" : refreshed.state === "FAILED" ? "FAILED" : "PENDING";
     await prisma.$transaction(async (tx) => {
-      await tx.paymentOperation.updateMany({ where: { id: operation.id, status: { in: ["PENDING", "UNKNOWN"] } },
+      const updated = await tx.paymentOperation.updateMany({ where: { id: operation.id, status: { in: ["PENDING", "UNKNOWN"] } },
         data: { status, txHash: refreshed.txHash } });
+      if (!updated.count) return;
       await tx.paymentStep.updateMany({ where: { operationId: operation.id }, data: { status, txHash: refreshed.txHash } });
     });
   }

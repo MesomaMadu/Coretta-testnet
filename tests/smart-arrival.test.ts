@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import { lockArrivalFee } from "../apps/api/src/services/arrival-fees";
 
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid.invalid/no-tests");
-const local = url.hostname === "127.0.0.1" && url.port === "55432" && url.pathname === "/coretta_test";
+const local = url.hostname === "127.0.0.1" && url.port === "45532" && url.pathname === "/coretta_test";
 
 test("Smart Arrival fee locks use exact integer arithmetic and reject incomplete estimates", () => {
   const locked = lockArrivalFee({ gasLimit: "21000", maxFee: "1.5", priorityFee: "0.01" });

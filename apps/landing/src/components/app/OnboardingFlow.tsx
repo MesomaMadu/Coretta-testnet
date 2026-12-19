@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getAccessToken, useLoginWithEmail, useLoginWithOAuth, usePrivy } from "@privy-io/react-auth";
 import { useAccount, useConnect, useSignMessage } from "wagmi";
 import { arcTestnet } from "@/lib/chains";
+import { checkPrivySession } from "@/lib/privy/recheck";
 import { ApiError, apiFetch, getApiToken, setApiToken } from "@/lib/api";
 import { buildOwnershipMessage } from "@/lib/wallet-session";
 import { useWalletSession } from "@/hooks/useWalletSession";
@@ -147,6 +148,7 @@ function errorMessage(error: unknown, privyMethod: PrivyMethod = "email") {
         return privyMethod === "google"
           ? "Privy could not verify this Google session. Sign in with Google again."
           : "Privy could not verify this login session. Retry the account check, or request a new code if the session expired.";
+      case "PRIVY_PROFILE_UNAVAILABLE":
       case "PRIVY_UNAVAILABLE":
         return privyMethod === "google"
           ? "Google sign-in succeeded, but Coretta could not reach Privy to finish the account check. Retry shortly."
@@ -430,7 +432,10 @@ export default function OnboardingFlow({ open, onComplete, onEmailLinked }: Prop
       checkedWalletRef.current = null;
       replaceView("walletCheck");
     } catch (connectError) {
-      setError(errorMessage(connectError));
+      const dismissed = connector.id === "walletConnect" && connectError instanceof Error &&
+        ("code" in connectError && connectError.code === 4001 ||
+          connectError.message === "Connection request reset. Please try again.");
+      setError(dismissed ? null : errorMessage(connectError));
     } finally {
       setBusy(false);
     }
@@ -512,16 +517,12 @@ export default function OnboardingFlow({ open, onComplete, onEmailLinked }: Prop
     }
   };
 
-  const finishVerifiedEmailCheck = async (token: string) => {
-    const [status] = await Promise.all([
-      apiFetch<PrivyStatusResponse>("/v1/auth/privy/status", {
-        method: "POST",
-        auth: false,
-        headers: { Authorization: `Bearer ${token}` },
-        body: "{}",
-      }),
-      wait(650),
-    ]);
+  const finishVerifiedEmailCheck = async (initial: string) => {
+    const { status, token } = await checkPrivySession(initial,
+      (current) => apiFetch<PrivyStatusResponse>("/v1/auth/privy/status", {
+        method: "POST", auth: false, headers: { Authorization: `Bearer ${current}` }, body: "{}",
+      }), getAccessToken, wait);
+    setPrivyToken(token);
     setEmail(status.email);
     setSmartWalletAddress(status.smartWalletAddress);
     if (!status.existing) {
@@ -537,19 +538,12 @@ export default function OnboardingFlow({ open, onComplete, onEmailLinked }: Prop
   };
 
   const retryVerifiedEmailCheck = async () => {
-    if (!privyToken) {
-      setError(
-        privyMethod === "google"
-          ? "The Google session is no longer available. Sign in with Google again."
-          : "The Privy session is no longer available. Request a new code.",
-      );
-      if (privyMethod === "email") replaceView("emailEntry");
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
-      await finishVerifiedEmailCheck(privyToken);
+      const token = await waitForPrivyAccessToken();
+      if (!token) throw new ApiError(401, "PRIVY_AUTH_FAILED", "Session expired.");
+      await finishVerifiedEmailCheck(token);
     } catch (checkError) {
       setError(errorMessage(checkError, privyMethod));
     } finally {
@@ -789,7 +783,27 @@ export default function OnboardingFlow({ open, onComplete, onEmailLinked }: Prop
       case "emailSignInCode":
         return <div className={styles.stageContent}><p className={styles.eyebrow}>Step 2 · Verify email</p><h2>Enter your sign-in code</h2><p className={styles.lede}>Enter the six-digit OTP Privy sent to {email} to finish signing in.</p>{renderEmailForm()}</div>;
       case "emailCheck":
-        return <div className={styles.stageContent}><div className={styles.statusWrap}><div className={styles.statusOrbit} aria-label="Checking" /><p className={styles.eyebrow}>Signed in · {email}</p><h2>Checking your account</h2><p className={styles.lede}>Coretta is looking for an Arc Testnet smart wallet attached to this verified {privyMethod === "google" ? "Google account" : "Privy email"}.</p><div className={styles.checkList}><div className={styles.checkRow}><span className={styles.checkMark}>✓</span>{privyMethod === "google" ? "Google identity verified" : "Email code verified"}</div><div className={styles.checkRow}><span className={styles.checkMark}>···</span>Checking linked smart wallets</div></div>{renderError()}{error && <div className={styles.buttonRow}><button className={styles.primaryButton} type="button" disabled={loading} onClick={() => void retryVerifiedEmailCheck()}>Retry account check</button></div>}</div></div>;
+        return (
+          <div className={styles.stageContent}>
+            <div className={styles.statusWrap}>
+              {!error && <div className={styles.statusOrbit} aria-label="Checking" />}
+              <p className={styles.eyebrow}>{privyMethod === "google" ? "Google sign-in" : "Email sign-in"}</p>
+              <h2>{error ? "Account check paused" : "Checking your account"}</h2>
+              <p className={styles.lede}>Coretta verifies your session before looking for a linked smart wallet.</p>
+              <div className={styles.checkList}>
+                <div className={styles.checkRow}><span className={styles.checkMark}>✓</span>
+                  {privyMethod === "google" ? "Returned from Google" : "Email code accepted"}
+                </div>
+                <div className={styles.checkRow}>{error ? "Account check incomplete" : "Verifying session and wallet"}</div>
+              </div>
+              {renderError()}
+              {error && <div className={styles.buttonRow}>
+                <button className={styles.primaryButton} type="button" disabled={loading} onClick={() => void retryVerifiedEmailCheck()}>Retry account check</button>
+                {privyMethod === "google" && <button type="button" className={styles.textButton} disabled={loading} onClick={() => void startGoogle()}>Sign in with Google again</button>}
+              </div>}
+            </div>
+          </div>
+        );
       case "emailNone":
         return <div className={styles.stageContent}><p className={styles.eyebrow}>No smart wallet attached</p><h2>Finish creating your Coretta account</h2><p className={styles.lede}>Your {privyMethod === "google" ? "Google account" : "Privy email"} is verified, but it does not have a Coretta smart wallet yet. Approve creation now.</p>{renderError()}<div className={styles.promptCard}><h3>Your Coretta account includes</h3><p>A Circle developer-controlled wallet managed by Coretta on your behalf, ready for Arc Testnet deposits and supported actions.</p><ul className={styles.benefitList}><li>{privyMethod === "google" ? "Sign in with Google without an email code" : "Sign in with Privy email OTP"}</li><li>No separate wallet seed phrase</li><li>Link a self-custodied external wallet whenever you want</li></ul><div className={styles.buttonRow}><button className={styles.primaryButton} type="button" disabled={loading} onClick={() => void createWalletFromEmail()}>Secure account and continue</button><button className={styles.textButton} type="button" onClick={restart}>Not now</button></div></div></div>;
       case "creating":

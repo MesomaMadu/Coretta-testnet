@@ -46,7 +46,7 @@ test("email address questions are read-only and don't steal payment instructions
 });
 
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid.invalid/no-tests");
-const local = url.hostname === "127.0.0.1" && url.port === "55432" && url.pathname === "/coretta_test";
+const local = url.hostname === "127.0.0.1" && url.port === "45532" && url.pathname === "/coretta_test";
 test("network sends resolve verified emails, fail closed, bind quotes and reconcile exact transfers", { skip: !local }, async () => {
   const { prisma } = await import("@coretta/db");
   const { registerNetworkSend } = await import("../apps/api/src/routes/network-send");

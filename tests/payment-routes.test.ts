@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid.invalid/not-a-test");
-const local = url.hostname === "127.0.0.1" && url.port === "55432" && url.pathname === "/coretta_test";
+const local = url.hostname === "127.0.0.1" && url.port === "45532" && url.pathname === "/coretta_test";
 
 test("payment controls enforce ownership, optimistic versions, recent sign-in and request expiry", { skip: !local }, async () => {
   const { prisma } = await import("@coretta/db");

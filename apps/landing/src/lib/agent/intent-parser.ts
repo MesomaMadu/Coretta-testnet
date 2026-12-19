@@ -18,8 +18,9 @@ import {
 import { bridgeRecipient, BRIDGE_MOVEMENT, normalizeBridgeAmountWords } from "./bridge-language";
 import { parseTransactionFollowUp } from "./follow-up";
 import { parseNetworkSend } from "./send-language";
+import { normalizeInformalSend } from "./conversation";
 import { splitPaymentInstructions, scopeSwapNetwork } from "./payment-instructions";
-import { isPaymentDiscussion, normalizePaymentLanguage, paymentClarification, compoundPaymentFollowUp } from "./payment-language";
+import { isPaymentDiscussion, normalizePaymentLanguage, paymentClarification, compoundPaymentFollowUp, paymentPause } from "./payment-language";
 import {
   accountWalletPlaceholderFromText,
   BOUND_MAIN_WALLET,
@@ -155,11 +156,13 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     return { ok: false, reason: "blocked", message: injection };
   }
 
+  const pause = paymentPause(input);
+  if (pause) return { ok: false, reason: "ambiguous", requiresClarification: true, message: pause };
   if (isPaymentDiscussion(input)) {
     return { ok: false, reason: "ambiguous", requiresClarification: false,
       message: "No payment has been prepared. Are you asking how this works, or would you like a preview to review?" };
   }
-  let text = normalizePaymentLanguage(normalizeBridgeAmountWords(input))
+  let text = normalizePaymentLanguage(normalizeBridgeAmountWords(normalizeInformalSend(input)))
     .trim()
     .replace(/^(?:(?:please|kindly|could\s+you|can\s+you(?:\s+please)?|would\s+you(?:\s+please)?|i\s+need\s+you\s+to)\s+)+/i, "");
   const instructions = splitPaymentInstructions(text);
@@ -335,7 +338,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
         ok: false,
         reason: "unsupported",
         requiresClarification: true,
-        message: "Coretta's installed bridge integration supports USDC. Circle has introduced EURC CCTP on Ethereum and Base, but Arc EURC bridging isn't verified or enabled here. You can send or swap EURC on Arc, or explicitly swap it to USDC before bridging.",
+        message: "Coretta's current CCTP V2 route accepts USDC only. You can send or swap EURC on Arc, or explicitly swap it to USDC before bridging.",
       };
     }
     const amount = amountToken ? parseAmount(amountToken[1]) : null;
@@ -511,7 +514,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
   }
 
   const swapAndSend =
-    /(?:convert|swap|exchange)\s+(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)\s+(?:to|into|for)\s+(USDC|EURC)\s+and\s+(?:send|pay|transfer|remit|split|divide|distribute)\s+(.+)/i.exec(text);
+    /(?:convert|swap|exchange)\s+(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)\s+(?:to|into|for)\s+(USDC|EURC)\b[\s,;]*(?:(?:and then|and|then|after that)\s+)?(?:send|pay|transfer|remit|split|divide|distribute)\s+(.+)/i.exec(text);
   if (swapAndSend) {
     const amount = parseAmount(swapAndSend[1]);
     const from = swapAndSend[2].toUpperCase() as AssetSymbol;
@@ -540,6 +543,8 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     }
     const quotedSplit = parseQuotedOutputSplit(sendTail, to);
     const multi = quotedSplit ? null : parseMultiSend(`send ${sendTail}`, to);
+    if (multi && "error" in multi) return { ok: false, reason: "ambiguous", requiresClarification: true, message: multi.error };
+    if (multi && multi.asset !== to) return { ok: false, reason: "ambiguous", requiresClarification: true, message: `Every recipient must receive the swap output token, ${to}.` };
     let batch = quotedSplit?.recipients ?? multi?.recipients;
     let totalAmount = multi?.total;
     let recipient = batch ? `${batch.length} wallets` : null;
@@ -620,6 +625,9 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
 
   const swapOnly = /(?:swap|convert|exchange)\s+(\d+(?:\.\d+)?)\s*(USDC|EURC)\s+(?:to|into|for)\s+(USDC|EURC)/i.exec(text);
   if (swapOnly) {
+    if (/\b(?:send|pay|transfer|remit|split|divide|distribute|bridge|move)\b/i.test(afterSwap))
+      return { ok: false, reason: "ambiguous", requiresClarification: true,
+        message: "What should happen after the swap? Include the amount or say “the output”, then name the recipient or destination." };
     const amount = parseAmount(swapOnly[1]);
     const from = swapOnly[2].toUpperCase() as AssetSymbol;
     const to = swapOnly[3].toUpperCase() as AssetSymbol;
@@ -665,6 +673,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     };
   }
   const multi = parseMultiSend(text, defaultAsset);
+  if (multi && "error" in multi) return { ok: false, reason: "ambiguous", requiresClarification: true, message: multi.error };
   if (multi && multi.recipients.length >= 2) {
     const normalizedRecipients = multi.recipients.map((recipient) => recipient.name.toLowerCase());
     if (new Set(normalizedRecipients).size !== normalizedRecipients.length) {

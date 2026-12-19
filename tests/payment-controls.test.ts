@@ -19,7 +19,7 @@ test("signed quotes bind account, direction, amount, expiry and minimum", () => 
 });
 
 const databaseUrl = new URL(process.env.DATABASE_URL ?? "postgresql://invalid.invalid/not-a-test");
-const localDatabase = databaseUrl.hostname === "127.0.0.1" && databaseUrl.port === "55432" && databaseUrl.pathname === "/coretta_test";
+const localDatabase = databaseUrl.hostname === "127.0.0.1" && databaseUrl.port === "45532" && databaseUrl.pathname === "/coretta_test";
 test("atomic Guard reservation, replay, freeze, recipient revocation, and restart safety", { skip: !localDatabase }, async () => {
   const { prisma } = await import("@coretta/db");
   const { reservePayment, reservePayments, claimPayment, recoverExpiredPaymentClaims, recordPaymentOutcome, runGuardedPayment } = await import("../apps/api/src/services/payment-guard");
@@ -50,8 +50,18 @@ test("atomic Guard reservation, replay, freeze, recipient revocation, and restar
     await prisma.guardPolicy.update({ where: { userId }, data: { trustedRecipients: [`Arc_Testnet:${other}`] } });
     const claims = await Promise.allSettled([claimPayment(operation.id, userId), claimPayment(operation.id, userId)]);
     assert.equal(claims.filter((r) => r.status === "fulfilled").length, 1);
+    const { runDatabaseMaintenance } = await import("@coretta/db");
+    const recover = () => runDatabaseMaintenance(() => recoverExpiredPaymentClaims(new Date(2000)));
+    await prisma.paymentOperation.update({ where: { id: operation.id }, data: { leaseUntil: new Date(2100, 0, 1) } });
+    await recover();
+    assert.equal((await prisma.paymentOperation.findUniqueOrThrow({ where: { id: operation.id } })).status, "SUBMITTING");
     await prisma.paymentOperation.update({ where: { id: operation.id }, data: { leaseUntil: new Date(0), createdAt: new Date(0) } });
-    await recoverExpiredPaymentClaims();
+    await Promise.all([recover(), recover()]);
+    assert.equal((await recover()).count, 0, "the same expired claim cannot be recovered twice");
+    const expired = await prisma.paymentOperation.findUniqueOrThrow({ where: { id: operation.id } });
+    assert.equal(expired.leaseOwner, null);
+    assert.equal(expired.leaseUntil, null);
+    assert.equal(expired.failureCode, "SUBMISSION_LEASE_EXPIRED");
     assert.equal((await prisma.paymentOperation.findUniqueOrThrow({ where: { id: operation.id } })).status, "UNKNOWN");
     assert.equal((await prisma.paymentStep.findFirstOrThrow({ where: { operationId: operation.id } })).status, "UNKNOWN");
     await assert.rejects(reservePayment({ ...exact, idempotencyKey: randomUUID() }), /identical payment/);

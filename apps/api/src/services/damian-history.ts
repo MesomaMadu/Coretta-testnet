@@ -137,7 +137,7 @@ export async function getLastSettledTransfer(
 
 export async function sumSettledTransfersTo(params: {
   userId: string;
-  addresses: string[];
+  addresses?: string[];
   since?: Date;
   until?: Date;
 }) {
@@ -146,7 +146,7 @@ export async function sumSettledTransfersTo(params: {
     where: {
       senderUserId: params.userId,
       state: { in: SETTLED_STATES },
-      destinationAddress: { in: params.addresses, mode: "insensitive" },
+      ...(params.addresses ? { destinationAddress: { in: params.addresses, mode: "insensitive" as const } } : {}),
       ...(params.since || params.until
         ? {
             createdAt: {

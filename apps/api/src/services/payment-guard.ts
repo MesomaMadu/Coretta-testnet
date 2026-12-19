@@ -5,7 +5,7 @@ import { parseUsdcToMicro } from "@coretta/shared";
 export type GuardedPayment = {
   userId: string;
   idempotencyKey: string;
-  kind: "send" | "swap" | "bridge" | "gateway-deposit" | "gateway-spend";
+  kind: "send" | "swap" | "bridge" | "gateway-deposit" | "gateway-spend" | "earn-approve" | "earn-supply" | "earn-withdraw" | "earn-revoke";
   asset: "USDC" | "EURC";
   amount: string;
   sourceChain: string;
@@ -72,6 +72,9 @@ async function reserveInTransaction(tx: Prisma.TransactionClient, input: Guarded
       if (existing.requestHash !== hash) throw paymentError("IDEMPOTENCY_CONFLICT", "This payment identifier is bound to different instructions.");
       return existing;
     }
+    if (input.kind.startsWith("earn-") && await tx.paymentOperation.findFirst({
+      where: { userId: input.userId, kind: { startsWith: "earn-" }, status: { in: ["RESERVED", "SUBMITTING", "PENDING", "UNKNOWN"] } },
+    })) throw paymentError("EARN_PENDING", "Check your previous Earn action before reviewing another.");
     if (user.status !== "ACTIVE" || user.kycTier < 1) throw paymentError("ACCOUNT_RESTRICTED", "This account can't submit payments.", 403);
     const policy = await tx.guardPolicy.upsert({ where: { userId: input.userId }, create: { userId: input.userId }, update: {} });
     if (policy.frozen) throw paymentError("GUARD_FROZEN", "Payments are paused in Guard.", 403);
@@ -168,21 +171,25 @@ export async function recordPaymentOutcome(operationId: string, leaseOwner: stri
 
 /** Recovery updates records only. It never retries an uncertain provider submission. */
 export async function recoverExpiredPaymentClaims(now = new Date()) {
-  return prisma.$transaction(async (tx) => {
-    const expired = await tx.paymentOperation.findMany({ where: { status: "SUBMITTING", leaseUntil: { lt: now } }, select: { id: true } });
-    let count = 0;
-    for (const operation of expired) {
-      const changed = await tx.paymentOperation.updateMany({
-        where: { id: operation.id, status: "SUBMITTING", leaseUntil: { lt: now } },
-        data: { status: "UNKNOWN", failureCode: "SUBMISSION_LEASE_EXPIRED", leaseOwner: null, leaseUntil: null },
-      });
-      if (changed.count) {
-        count += changed.count;
-        await tx.paymentStep.updateMany({ where: { operationId: operation.id, status: "SUBMITTING" }, data: { status: "UNKNOWN" } });
-      }
-    }
-    return { count };
-  });
+  // One round trip, including on idle ticks. Locked rows and any backlog are
+  // left for the next pass. Only steps belonging to claimed rows can change.
+  const [result] = await prisma.$queryRaw<Array<{ count: number }>>`
+    WITH expired AS (
+      SELECT id FROM "PaymentOperation"
+      WHERE status = 'SUBMITTING' AND "leaseUntil" < ${now}
+      ORDER BY "leaseUntil", id LIMIT 100 FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+      UPDATE "PaymentOperation" AS op
+      SET status = 'UNKNOWN', "failureCode" = 'SUBMISSION_LEASE_EXPIRED',
+          "leaseOwner" = NULL, "leaseUntil" = NULL, "updatedAt" = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+      FROM expired WHERE op.id = expired.id RETURNING op.id
+    ), steps AS (
+      UPDATE "PaymentStep" AS step SET status = 'UNKNOWN', "updatedAt" = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+      FROM claimed WHERE step."operationId" = claimed.id AND step.status = 'SUBMITTING'
+    )
+    SELECT count(*)::integer AS count FROM claimed
+  `;
+  return result;
 }
 
 export async function runGuardedPayment<T>(input: GuardedPayment, execute: () => Promise<T>, outcome: (result: T) => {

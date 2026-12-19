@@ -3,10 +3,23 @@ import { config } from "../config.js";
 import { prisma } from "@coretta/db";
 import { normalizeEmail } from "@coretta/shared";
 import { log } from "../lib/log.js";
+import { isTransientDatabaseError } from "../lib/database-errors.js";
 import { normalizePrivyJwtVerificationKey } from "../lib/privy-verification.js";
 import { createSessionForUser, loginWithIdentity } from "./auth.js";
 
 let client: PrivyClient | null = null;
+let discoveryClient: PrivyClient | null = null;
+
+export function privyFailure(error: unknown) {
+  const code = error instanceof Error ? error.message : "";
+  if (code === "PRIVY_AUTH_FAILED") return { status: 401, code, message: "This login session couldn't be verified." };
+  if (code === "PRIVY_EMAIL_REQUIRED") return { status: 422, code, message: "This account needs a verified email." };
+  if (code === "PRIVY_PROFILE_UNAVAILABLE" || code === "PRIVY_UNAVAILABLE")
+    return { status: 503, code, message: "Coretta couldn't check your Privy account. Please retry shortly." };
+  if (isTransientDatabaseError(error) || (error instanceof Error && error.name.startsWith("Prisma")))
+    return { status: 503, code: "DATABASE_UNAVAILABLE", message: "Coretta couldn't check its account database. Please retry." };
+  return { status: 503, code: "ACCOUNT_CHECK_UNAVAILABLE", message: "Coretta couldn't finish the account check. Please retry shortly." };
+}
 
 export function isPrivyConnectivityError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -19,10 +32,13 @@ export function isPrivyConfigured(): boolean {
   return Boolean(config.privyAppId && config.privyAppSecret);
 }
 
-function getPrivyClient(): PrivyClient {
+function getPrivyClient(discover = false): PrivyClient {
   if (!config.privyAppId || !config.privyAppSecret) {
     throw new Error("PRIVY_NOT_CONFIGURED");
   }
+  if (discover) return discoveryClient ??= new PrivyClient({
+    appId: config.privyAppId, appSecret: config.privyAppSecret,
+  });
   const verificationKey = normalizePrivyJwtVerificationKey(
     config.privyJwtVerificationKey,
   );
@@ -63,8 +79,22 @@ export async function inspectPrivyEmailAccount(accessToken: string) {
   if (!accessToken) throw new Error("PRIVY_TOKEN_MISSING");
 
   const privy = getPrivyClient();
-  const token = await privy.utils().auth().verifyAccessToken(accessToken);
-  const privyUser = await privy.users()._get(token.user_id);
+  // Only the configured app's own JWKS can recover from a rotated signing key.
+  const verify = async () => {
+    try {
+      return await privy.utils().auth().verifyAccessToken(accessToken);
+    } catch (error) {
+      if (!normalizePrivyJwtVerificationKey(config.privyJwtVerificationKey)) throw error;
+      return getPrivyClient(true).utils().auth().verifyAccessToken(accessToken);
+    }
+  };
+  const token = await verify().catch((error: unknown) => {
+    throw new Error(isPrivyConnectivityError(error) ? "PRIVY_UNAVAILABLE" : "PRIVY_AUTH_FAILED");
+  });
+  const privyUser = await privy.users()._get(token.user_id).catch(() => {
+    throw new Error("PRIVY_PROFILE_UNAVAILABLE");
+  });
+  if (privyUser.id !== token.user_id) throw new Error("PRIVY_AUTH_FAILED");
   const email = getVerifiedPrivyEmail(privyUser.linked_accounts);
   const identity = await prisma.identity.findUnique({
     where: { type_normalizedValue: { type: "email", normalizedValue: email } },

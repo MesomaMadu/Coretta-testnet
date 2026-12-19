@@ -52,7 +52,7 @@ export default function ChatHistoryDrawer({
             initial={reduceMotion ? false : { x: -24, opacity: 0 }}
             animate={{ x: 0, opacity: 1 }}
             exit={reduceMotion ? { opacity: 0 } : { x: -24, opacity: 0 }}
-            transition={{ duration: reduceMotion ? 0 : 0.18 }}
+            transition={{ duration: reduceMotion ? 0 : 0.52, ease: [0.22, 1, 0.36, 1] }}
             className="absolute inset-y-0 left-0 z-30 flex w-[min(22rem,88vw)] flex-col border-r border-black/10 bg-white shadow-xl"
             aria-label="Conversation history"
           >

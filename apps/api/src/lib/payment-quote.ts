@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type QuoteClaims = {
-  version: 1; userId: string; kind: "swap" | "bridge" | "gateway" | "arrival" | "send";
+  version: 1; userId: string; kind: "swap" | "bridge" | "gateway" | "arrival" | "send" | "earn";
   request: Record<string, string>; minimumOutput?: string; maximumFee?: string;
   issuedAt: number; expiresAt: number;
 };

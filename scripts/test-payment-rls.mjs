@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient({
-  datasources: { db: { url: "postgresql://coretta_test@127.0.0.1:55432/coretta_test" } },
+  datasources: { db: { url: "postgresql://coretta_test@127.0.0.1:45532/coretta_test" } },
   log: [],
 });
 const names = ["BridgeBatch", "BridgeOperation", "SwapAndSendOperation",

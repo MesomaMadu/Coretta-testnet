@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { History, Mic, MicOff, Send, Square } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { History, LayoutGrid, Mic, MicOff, Plus, Send, Square, X } from "lucide-react";
 import { useAccount, useSignMessage } from "wagmi";
+import DamianTemplates from "./DamianTemplates";
+import "./damian.css";
 import AIOrb from "@/components/ai/AIOrb";
 import ChatBubble from "@/components/ai/ChatBubble";
 import TransactionPreviewCard from "./TransactionPreviewCard";
@@ -41,9 +44,21 @@ interface Props {
 
 export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) {
   const [input, setInput] = useState("");
-  useEffect(() => { if (composerDraft) setInput(composerDraft.text); }, [composerDraft]);
+  const [templates, setTemplates] = useState(false);
+  const reduceMotion = useReducedMotion();
+  const composer = useRef<HTMLInputElement>(null);
+  const [candidate, setCandidate] = useState("");
+  const firstDraft = useRef<number | undefined>(undefined);
   useEffect(() => {
-    const clearDraft = () => setInput("");
+    if (!composerDraft || composerDraft.id === firstDraft.current) return;
+    firstDraft.current = composerDraft.id;
+    if (input.trim()) setCandidate(composerDraft.text);
+    else setInput(composerDraft.text);
+    setTemplates(false);
+    composer.current?.focus();
+  }, [composerDraft, input]);
+  useEffect(() => {
+    const clearDraft = () => { setInput(""); setCandidate(""); setTemplates(false); setVoiceDraft(null); };
     window.addEventListener("coretta-api-session-updated", clearDraft);
     return () => window.removeEventListener("coretta-api-session-updated", clearDraft);
   }, []);
@@ -157,7 +172,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
   });
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }, [messages, preview, txCards]);
 
   useEffect(() => {
@@ -177,6 +192,8 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
     const text = input.trim();
     if (!text || phase === "awaiting_signature") return;
     setInput("");
+    setCandidate("");
+    setTemplates(false);
     setVoiceDraft(null);
     if (verified && address) {
       void track({
@@ -1324,6 +1341,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
           });
           updateTxCard({
             id: oneTxId,
+            transferId: res.transferId,
             status: "settled",
             asset: preview.asset,
             amount: target.amount,
@@ -1351,6 +1369,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
           });
           updateTxCard({
             id: oneTxId,
+            transferId: res.transferId,
             status: "failed",
             asset: preview.asset,
             amount: target.amount,
@@ -1371,6 +1390,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
         });
         updateTxCard({
           id: oneTxId,
+          transferId: res.transferId,
           status: "pending",
           asset: preview.asset,
           amount: target.amount,
@@ -1662,6 +1682,21 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
     Boolean(preview) &&
     (phase === "preview" || phase === "awaiting_signature");
 
+  const welcome = messages.length <= 1 && !conversationId && !txCards.length && !preview && phase === "idle" &&
+    (!messages.length || (messages[0].role === "assistant" && !messages[0].kind && !messages[0].serverId &&
+      [greeting, "I'm " + AGENT_NAME + ". Who would you like to pay?", "Welcome to Coretta.\nConnect your wallet or sign in to begin."].includes(messages[0].content)));
+  const templateVisible = welcome || (templates && !preview && !txCards.length && !processing && !executionsInFlight);
+  const composerDisabled = phase === "awaiting_signature" || (isConnected && needsWalletSignature && !canTransact);
+  function fillPrompt(text: string) {
+    if (input.trim() && text !== input) { setCandidate(text); return; }
+    setInput(text); setVoiceDraft(null); setCandidate(""); setTemplates(false);
+    composer.current?.focus();
+  }
+  function newChat() {
+    if (executionsInFlight > 0 || processing || phase === "awaiting_signature") return;
+    setCandidate(""); setTemplates(false);
+    void startNewConversation();
+  }
   const openReceipt = (id: string) => {
     setReceipt(
       txCards.find((record) => record.id === id) ??
@@ -1671,20 +1706,20 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
   };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-1 flex-col bg-[#F5F5F5] text-black">
+    <div className="damian-room relative flex h-full min-h-0 flex-1 flex-col" data-templates={templateVisible}>
       <ChatHistoryDrawer
         open={historyOpen}
         conversations={conversations}
         activeId={conversationId}
         onClose={() => setHistoryOpen(false)}
-        onNew={() => void startNewConversation()}
-        onLoad={(id) => void loadConversation(id)}
+        onNew={newChat}
+        onLoad={(id) => { setTemplates(false); setCandidate(""); void loadConversation(id); }}
         onArchive={(id) => void archiveConversation(id)}
       />
-      <div className="flex items-center gap-3 border-b border-black/10 bg-white px-5 py-3">
+      <div className="damian-head">
         <AIOrb active={activeOrb} size="sm" animation="pulse" className="shrink-0" />
         <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-black">
+          <p className="text-base font-semibold tracking-tight">
             {AGENT_NAME}
           </p>
           <p className="subheading-text mt-0.5 flex items-center gap-1.5 truncate text-xs text-black/50">
@@ -1692,7 +1727,11 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
             Online
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="damian-actions ml-auto flex items-center gap-2">
+          <button className="damian-new" type="button" aria-label="New chat" onClick={newChat}
+            disabled={executionsInFlight > 0 || processing || phase === "awaiting_signature"}>
+            <Plus size={16}/><span>New chat</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1742,7 +1781,21 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
         </div>
       )}
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <AnimatePresence initial={false}>
+      {templateVisible && <motion.div key={welcome ? "welcome" : "topics"}
+        initial={welcome || reduceMotion ? false : { opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0, pointerEvents: "none" }}
+        transition={{ duration: welcome || reduceMotion ? 0 : 0.42, ease: [0.22, 1, 0.36, 1] }}
+        className={welcome ? "prompt-scroll" : "prompt-scroll prompt-overlay"}
+        onClick={event => { if (!welcome && event.target === event.currentTarget) setTemplates(false); }}
+        onKeyDown={event => { if (!welcome && event.key === "Escape") { setTemplates(false); composer.current?.focus(); } }}>
+        <DamianTemplates name={identityConnected ? profile.preferredName?.trim() : undefined}
+          selected={input} compact={!welcome} onPick={fillPrompt} disabled={composerDisabled || processing} />
+      </motion.div>}
+      </AnimatePresence>
+      <div ref={scrollRef} hidden={welcome} inert={templateVisible && !welcome} className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl space-y-3 p-4 md:p-6">
           {messages.map((m, index) => {
             const previous = messages[index - 1];
@@ -1755,6 +1808,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
               <ChatBubble
                 key={m.id}
                 message={m}
+                previous={previous}
                 grouped={grouped}
                 onViewReceipt={openReceipt}
                 onApprovalDecision={(id, decision) => void decideIncomingApproval(id, decision)}
@@ -1794,22 +1848,33 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
         </div>
       </div>
 
+      </div>
+      {candidate && <div className="replace-prompt" role="status">
+        <p>Replace your draft with “{candidate.trim()}”?</p>
+        <button type="button" onClick={() => { setInput(candidate); setVoiceDraft(null); setCandidate(""); setTemplates(false); composer.current?.focus(); }}>Replace</button>
+        <button type="button" onClick={() => setCandidate("")}>Keep draft</button>
+      </div>}
       {voiceDraft && (
         <div className="mx-4 mb-2 rounded-2xl border border-amber-500/30 bg-amber-50 px-3 py-2 text-xs text-amber-900">
           Voice captured. Review and press Send to continue. Voice never auto-sends.
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="px-4 pb-2">
-        <div className="mx-auto flex max-w-3xl gap-2 rounded-full border border-black/10 bg-[#FAFAFA] p-1.5 transition focus-within:border-black/30">
+      <form onSubmit={handleSubmit} className="damian-form">
+        <div className="damian-composer">
+          {!welcome && <button type="button" className="prompt-open" aria-label={templates ? "Back to conversation" : "Show templates"}
+            aria-expanded={templates} disabled={processing || Boolean(preview) || txCards.length > 0 || executionsInFlight > 0}
+            onKeyDown={event => { if (event.key === "Escape") setTemplates(false); }}
+            onClick={() => { setTemplates(open => !open); setCandidate(""); }}>
+            {templates ? <X size={18}/> : <LayoutGrid size={18}/>}
+          </button>}
           <input
+            ref={composer}
+            aria-label={t("askDamian")}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={t("askDamian")}
-            disabled={
-              phase === "awaiting_signature" ||
-              (isConnected && needsWalletSignature && !canTransact)
-            }
+            disabled={composerDisabled}
             className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-black placeholder:text-black/35 outline-none"
           />
           {supported && (

@@ -16,7 +16,33 @@ export function isPaymentDiscussion(input: string): boolean {
 }
 
 export function isPaymentCancellation(input: string): boolean {
-  return /^(?:please\s+)?(?:cancel|stop|abort|never ?mind|forget it|leave it)(?:\s+(?:that|this|the))?(?:\s+(?:payment|transfer|swap|bridge|draft|preview|plan))?[.!?]?$/i.test(input.trim());
+  const text = input.trim().toLowerCase().replace(/[.!?]+$/, "").replace(/\s+/g, " ")
+    .replace(/^(?:(?:actually|please|wait|okay|ok)[, ]+)+/, "");
+  return /^(?:no|nope|cancel|stop|abort|never ?mind|forget|leave|scratch|discard|drop|hold off)(?: (?:it|that|this|the|my))?(?: (?:payment|transfer|swap|bridge|draft|preview|plan|request))?(?: please)?$/.test(text)
+    || /^(?:don['’]?t|do not) (?:do|send|pay|swap|transfer|bridge|proceed|continue|go ahead)(?: (?:with )?(?:it|that|this|the payment))?(?: please)?$/.test(text);
+}
+
+// Run before the chat router, parser and history replay. Never infer that a
+// choice means both recipients or that a future instruction means right now.
+export function paymentPause(input: string): string | null {
+  const text = input.replace(/[\w.+-]+@[\w.-]+\.\w+|@[\w.-]+|0x[a-f\d]{40}\b/gi, "recipient")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+  if (/^(?:wait|hold on|pause|not now|not yet|hold off)[.!?]*$/.test(text))
+    return "I’ve paused this draft. Please restate the payment when you’re ready.";
+  if (!/\b(?:send|pay|wire|dispatch|deliver|forward|remit|give|transfer|move|bridge|split|swap|trade|exchange|convert|route|shift|port|push|pull|distribute|migrate|relocate|bring|take|transport|switch|turn|change)\b/.test(text)) return null;
+  if (/\b(?:don['’]?t|do not|not now|not yet|hold off|stop|cancel|abort|no wait|never mind)\b/.test(text))
+    return "I’ve cleared the unfinished draft. This won’t reverse any payment already submitted.";
+  const delayed = /\b(?:in|every) (?:[\w-]+ )?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\b/.test(text);
+  const dated = /\b(?:on|by|next|this|every|before) (?:the )?(?:\d{1,4}(?:st|nd|rd|th)?|jan\w*|feb\w*|mar(?:ch)?|apr\w*|may|jun\w*|jul\w*|aug\w*|sep(?:t(?:ember)?)?|oct\w*|nov\w*|dec\w*|weekend|morning|evening)\b/.test(text);
+  if (delayed || dated || /\b(?:tomorrow|tonight|later|next (?:week|month|year)|daily|weekly|monthly|recurring|schedule\w*|after (?!that\b)|once (?:i|the|you)|at (?:noon|midnight|\d+(?:[:.]\d+)?(?:am|pm)?)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/.test(text))
+    return "I can’t schedule this payment. Nothing was prepared. Please ask again when you’re ready to review it.";
+  if (/\b(?:or|either|instead of|rather than|except|actually|correction|i meant|make (?:it|that) \d+|change (?:it|the amount) to)\b/.test(text) && !/^change (?:it|the amount) to \d+(?:\.\d+)?(?: (?:usdc|eurc))?[.!]?$/.test(text))
+    return "Please restate the final amount, token, recipient or destination, and network. I won’t choose between alternatives.";
+  if (/\bhow to (?:send|swap|transfer|pay|bridge|convert)\b/.test(text))
+    return "Describe the amount, token and destination in Chat, then check the preview. No payment was prepared.";
+  if (/(?:^|[\s,;])(?:[−+-]\s*\d+|\d+\.\d{7,}|\d+e[+-]?\d+|\d+,\d+|\.\d+)(?=\s|usdc|eurc|$)/.test(text))
+    return "Please use positive amounts up to 100 with at most six decimal places. I won’t round or drop a payment.";
+  return null;
 }
 
 export function paymentClarification(input: string): string | null {

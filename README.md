@@ -2,6 +2,41 @@
 
 Coretta is an Arc Testnet remittance application for sending and swapping supported stablecoins through a conversational assistant. The product combines Privy authentication, Circle developer-controlled wallets, Prisma and Supabase PostgreSQL, transaction previews, mandatory approval, activity history, and an optional server-side xAI conversation model.
 
+## Coretta Markets
+
+Built as a separate feature on 14 December 2026 for the Long Tail AI Agents track. Open [the local dashboard](http://localhost:3000/intelligence) without signing in, or ask Damian “Compare Solana fees” in Coretta. This read-only feature does not send funds or require a Solana wallet.
+
+Use Node 22 or later. Run `npm ci`, `npm ci --prefix apps/landing --legacy-peer-deps`, then `npm run db:generate`. For the full app, configure local PostgreSQL as described below and run the API and landing app. For the standalone market demo, use `npm run demo:market` and in a second terminal run `npm run dev:landing` with `NEXT_PUBLIC_API_URL=http://localhost:3001`. No database or payment credentials are needed for this demo.
+
+The full API and the demo both default to port 3001. Run only one, or set `MARKET_DEMO_PORT` and point the frontend at that port. The demo only serves the public market endpoint. Signing in and using Damian in chat require the full API.
+
+### How CoinGecko API is used
+
+[CoinGecko Simple Price](https://docs.coingecko.com/reference/simple-price) supplies SOL, USDC and USDT prices, 24-hour changes and observation times. The dollar value, peg deviation, fee conversions and watch rules depend on these prices. Set either `COINGECKO_DEMO_API_KEY` or `COINGECKO_PRO_API_KEY` on the API server for higher limits. The public price feed can be rate limited. CoinGecko Onchain and its public GeckoTerminal fallback supply pools ordered by 24-hour volume. Coretta checks both mint addresses, drops duplicates and displays up to four SOL/USDC or USDT/USDC pools with the largest reported reserves among those returned. Pool names alone cannot establish token identity.
+
+### How Solana is used
+
+The service checks the mainnet genesis hash, fetches a recent blockhash and calls [getFeeForMessage](https://solana.com/docs/rpc/http/getfeeformessage) on an unsigned one-signature example. It queries rent exemption for a standard 165-byte token account. Estimates omit priority fees, slippage and cash-out charges. No transaction is signed or broadcast.
+
+### Test the market monitor
+
+- Enter 100 tokens and compare recipient values and new versus existing token accounts. Set the fee ceiling above the displayed fee and start watching to see an in-page alert. Feeds refresh about every 65 seconds while open. Stale prices expire after five minutes, network fees after two. Missing inputs pause affected alerts. The dashboard links to the underlying pools and data sources.
+- Run `npm run test:intelligence` for deterministic tests with synthetic inputs. The app itself only displays live provider results.
+
+### Local demo screenshots
+
+These captures show live observations at the displayed times. Open the dashboard for current values.
+
+![Prices, recipient value and Solana account costs](docs/remittance-intelligence/overview.png)
+
+![A fee alert and mint-checked liquidity pools](docs/remittance-intelligence/watch.png)
+
+<img src="docs/remittance-intelligence/mobile.png" width="320" alt="Mobile view of the Solana remittance monitor" />
+
+## Ask Damian in Earn
+
+Open Earn in the app and type a question or choose a prompt. Damian can explain the test token, risks, approvals and withdrawals without signing in. With an active wallet, he reads the Earn endpoint for balances, allowance, variable APY, network gas balance and receipt status. The embedded conversation is temporary and separate from Chat. Questions never submit a transaction. Use the existing Earn controls to review and confirm each action.
+
 ## Applications
 
 | Path | Purpose |

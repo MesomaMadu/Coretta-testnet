@@ -256,8 +256,8 @@ export async function getConversationMessages(actorId: string, conversationId: s
     where: { id: conversationId, actorId, deletedAt: null },
     include: {
       messages: {
-        where: { deletedAt: null },
-        orderBy: { createdAt: "asc" },
+        where: { actorId, deletedAt: null },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 500,
       },
     },
@@ -265,7 +265,7 @@ export async function getConversationMessages(actorId: string, conversationId: s
   if (!conversation) return null;
   return {
     ...conversation,
-    messages: conversation.messages.map((message) => ({
+    messages: conversation.messages.reverse().map((message) => ({
       id: message.id,
       role: message.role,
       content: decryptText(message.contentEnc, config.aiMemoryKey),

@@ -492,60 +492,44 @@ function toRecipient(token: string, amount: string): BatchRecipient {
   };
 }
 
-/** Parse "50 to Sarah, 100 to David" or equal split "25 to Sarah, David, Michael" */
+// Null leaves a single send to the normal parser. A malformed list must
+// return an explicit error so it cannot fall through as a smaller payment.
 export function parseMultiSend(
   text: string,
   defaultAsset: AssetSymbol,
-): { recipients: BatchRecipient[]; asset: AssetSymbol; total: string } | null {
-  const lower = text.toLowerCase();
-  if (!/\b(?:send|transfer|pay|remit|forward|distribute)\b/.test(lower)) return null;
-
-  const asset = /\bEURC\b/i.test(text) ? "EURC" : defaultAsset;
-
-  // Per-recipient amounts — allow 0x addresses, emails, and names.
-  // Examples:
-  //   "50 USDC to 0xabc…, 100 to 0xdef…"
-  //   "50 to Sarah, 100 to david@email.com"
-  const perAmountPattern =
-    /(\d+(?:\.\d{1,6})?)\s*(?:USDC|EURC)?\s+to\s+(0x[a-fA-F0-9]{40}(?![a-fA-F0-9])|[\w.+-]+@[\w.-]+\.\w+|[A-Za-z][\w.-]*)/gi;
-  const perMatches = [...text.matchAll(perAmountPattern)];
-  if (perMatches.length >= 2) {
-    const recipients: BatchRecipient[] = [];
-    for (const m of perMatches) {
-      const amount = m[1];
-      const token = m[2].trim();
-      if (!validateAmountToken(amount)) continue;
-      recipients.push(toRecipient(token, amount));
-    }
-    if (recipients.length < 2) return null;
-    if (recipients.length > MAX_BATCH_RECIPIENTS) return null;
-    return { recipients, asset, total: sumAmounts(recipients) };
+): { recipients: BatchRecipient[]; asset: AssetSymbol; total: string } | { error: string } | null {
+  const match = /^(?:send|transfer|pay|remit|forward|distribute)\s+(\S+?)\s*(USDC|EURC)?\s+(?:to\s+each(?:\s+of)?|each\s+to|to)\s+(?:(?:these|the)\s+)?(?:(?:addresses|wallets|recipients)\s*:?)?\s*([\s\S]+)/i.exec(text);
+  if (!match) return null;
+  const [, firstAmount, firstAsset, rawTail] = match;
+  const tail = rawTail.replace(/^(?:(?:this|that|these|those|the|following)\s+)?(?:address(?:es)?|wallets?|recipients?)\s*:?\s+(?=0x|[\w.+-]+@)/i, "");
+  const parts = tail.trim().split(/\s*[,;]\s*(?:and\s+)?|\s+and\s+|\r?\n+/i);
+  const invalid = { error: "Please list each recipient clearly, using one token and positive amounts with up to six decimal places. No payment was prepared." };
+  if (parts.length === 1) {
+    const identities = tail.match(LISTED_IDENTITY_RE);
+    if (!identities) return null;
+    if (identities.length === 1 && identities[0] === tail) return null;
+    if (tail.replace(LISTED_IDENTITY_RE, "").trim()) return invalid;
+    parts.splice(0, 1, ...identities);
   }
-
-  // Fixed amount per recipient. Supports "1.5 EURC each to these addresses".
-  const equalMatch =
-    /(?:send|transfer|pay|remit|forward|distribute)\s+(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)?\s+(?:to\s+each(?:\s+of)?|each\s+to|to)\s+(?:(?:these|the)\s+)?(?:(?:addresses|wallets|recipients)\s*:?)?\s*(.+)/i.exec(text);
-  if (!equalMatch) return null;
-
-  const amount = equalMatch[1];
-  if (!validateAmountToken(amount)) return null;
-
-  const tokens = splitRecipients(equalMatch[3]);
-  if (tokens.length < 2 || tokens.length > MAX_BATCH_RECIPIENTS) return null;
-
-  // If every token after the first is not a real identity (e.g. leftover "10 to 0x…"),
-  // reject equal-split so per-amount can own it (already tried above).
-  const recipients = tokens.map((token) => toRecipient(token, amount));
-  const looksLikeBroken =
-    recipients.some(
-      (r) =>
-        r.identityType === "name" &&
-        (/^\d/.test(r.name) || /\bto\b/i.test(r.name) || r.name.includes("0x")),
-    );
-  if (looksLikeBroken) return null;
-
+  if (parts.length > MAX_BATCH_RECIPIENTS || !validateAmountToken(firstAmount)) return invalid;
+  const asset = (firstAsset?.toUpperCase() ?? defaultAsset) as AssetSymbol;
+  const recipients: BatchRecipient[] = [];
+  let explicit: boolean | undefined;
+  for (const [index, part] of parts.entries()) {
+    const leg = index ? /^(\d+(?:\.\d{1,6})?)\s*(USDC|EURC)?\s+to\s+(.+)$/i.exec(part) : null;
+    if (index > 0) {
+      explicit ??= Boolean(leg);
+      if (explicit !== Boolean(leg)) return invalid;
+    }
+    const name = (leg?.[3] ?? part).trim();
+    const amount = leg?.[1] ?? firstAmount;
+    if (!validateAmountToken(amount) || (leg?.[2] && leg[2].toUpperCase() !== asset)) return invalid;
+    if (parseIdentity(name) === "name" && (!/^@?\p{L}[\p{L}\d._'-]*$/u.test(name)
+      || /^(?:and|or|each|please|thanks|today|now|instead|wait|then|also|for|to|on)$/i.test(name))) return invalid;
+    recipients.push(toRecipient(name, amount));
+  }
   const total = sumAmounts(recipients);
-
+  if (!validateAmountToken(total)) return { error: "The combined amount exceeds 100. Please reduce the total." };
   return { recipients, asset, total };
 }
 

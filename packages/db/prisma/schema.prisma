@@ -38,9 +38,19 @@ model User {
   guardPolicy           GuardPolicy?
   paymentOperations     PaymentOperation[]
   receiveProfile        ReceiveProfile?
+  accountProfile        AccountProfile?
   paymentRequests       PaymentRequest[]
 
   aiActors AiActor[]
+}
+
+/// Private profile only. Never resolve a recipient from this username.
+model AccountProfile {
+  userId   String @id
+  username String? @unique @db.VarChar(24)
+  bio      String @default("") @db.VarChar(160)
+  avatar   String? @db.VarChar(87384)
+  user     User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 /// Account controls apply before any new provider submission.

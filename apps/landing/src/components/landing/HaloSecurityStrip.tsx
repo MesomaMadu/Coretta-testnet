@@ -16,7 +16,7 @@ export default function HaloSecurityStrip() {
             className="mt-3 max-w-2xl text-3xl font-medium leading-tight text-white md:text-4xl"
             style={{ letterSpacing: "-0.03em" }}
           >
-            Arc Testnet settlement. You always approve.
+            Review every route before you approve.
           </h2>
           <p className="mt-4 max-w-xl text-base leading-relaxed text-white/60">
             {BRAND_NAME} checks the recipient, locks the plan, and records the final

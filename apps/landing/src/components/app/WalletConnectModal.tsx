@@ -1,5 +1,7 @@
 "use client";
 
+import { pairingDismissed } from "@/lib/wagmi/pairing-logger";
+
 import { useEffect, useState } from "react";
 import { usePrivy } from "@privy-io/react-auth";
 import { useConnect, useAccount, useDisconnect } from "wagmi";
@@ -101,7 +103,7 @@ export default function WalletConnectModal({
       setWalletActionSuccess("Wallet ownership verified and linked to this Coretta account.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Wallet connection failed.";
-      if (/user rejected|denied|rejected the request/i.test(message)) {
+      if (message === pairingDismissed || /user rejected|denied|rejected the request/i.test(message)) {
         setWalletActionError("The wallet request was cancelled. Your Coretta account did not change.");
       } else {
         setWalletActionError(message.slice(0, 180));

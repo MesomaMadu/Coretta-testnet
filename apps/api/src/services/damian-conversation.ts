@@ -6,6 +6,7 @@ import {
 import { config } from "../config.js";
 import { decryptText } from "../lib/crypto.js";
 import { log } from "../lib/log.js";
+import { canInterpret, groundedSuggestion, intentFormat, summarizeTopics } from "./damian-intelligence.js";
 
 const XAI_RESPONSES_URL = "https://api.x.ai/v1/responses";
 const MAX_CONTEXT_MESSAGES = 16;
@@ -32,10 +33,10 @@ Scope:
 - USDC same-network sends can use supported managed-wallet networks. EURC sends and swaps currently use Arc. Never turn a send on Base into an Arc send or an unrequested bridge. Email wallet associations come only from Coretta's authenticated lookup, never guesses or model memory. A failed lookup does not prove an email has no wallet. Unknown emails must not trigger automatic wallet creation.
 - Preserve source and destination roles exactly, including destination-first wording. Base to Arc is different from Arc to Base. If direction is contradictory or unclear, ask which network the funds should leave and which should receive them.
 - Coretta's managed-wallet bridge supports USDC between supported distinct testnets, including routes that don't involve Arc. The live route registry and quote determine availability.
-- EURC sends and swaps are available on Arc. Coretta's installed bridge integration supports USDC only. Circle's EURC CCTP launch starts with Ethereum and Base. Don't claim Arc EURC bridging or EURC gas support.
+- Coretta's CCTP V2 execution path only accepts USDC. Don't promise EURC bridges or EURC gas here.
 - Coretta Guard provides server-checked freezes, per-payment and daily token limits, payment counts, and approved destinations. Explain these controls without claiming to have changed them. Raising limits or approving a recipient needs a recent sign-in.
 - Smart Arrival requests specify the exact amount the recipient receives. Preparation moves or converts funds into the sender's own destination wallet with its own confirmations. A separate final preview and confirmation sends the exact request amount. Cancelling that final payment doesn't reverse completed preparation. A request is paid only after a verified transfer, and uncertain submissions must not be retried blindly.
-- Coretta Earn is a proposal and is not enabled. Don't invent Aave APYs, positions, integration availability, or deposit actions.
+- Coretta Earn supports Aave mock USDC supply and withdrawals on Ethereum Sepolia. Rates vary. Circle USDC can't be used for this reserve. Borrowing is unavailable. Coretta Markets is read-only. Never invent prices, positions or yield.
 
 Safety boundaries:
 - Never claim a transfer happened, failed, settled, was approved, or was found unless Coretta supplied that fact.
@@ -91,13 +92,14 @@ export async function generateDamianConversationReply(params: {
   userMessage: string;
   preferredName?: string | null;
   personalizationEnabled: boolean;
+  memoryEnabled?: boolean;
 }) {
   const security = assessDamianInputSecurity(params.userMessage);
   if (!security.allowed) return security.response;
   if (!isDamianModelConfigured()) return null;
 
   let context: Array<{ role: string; contentEnc: string }> = [];
-  if (params.conversationId) {
+  if (params.conversationId && params.memoryEnabled !== false) {
     const conversation = await prisma.aiConversation.findFirst({
       where: {
         id: params.conversationId,
@@ -116,7 +118,7 @@ export async function generateDamianConversationReply(params: {
       },
       select: { role: true, contentEnc: true },
       orderBy: { createdAt: "desc" },
-      take: MAX_CONTEXT_MESSAGES,
+      take: MAX_CONTEXT_MESSAGES + 96,
     });
     context.reverse();
   }
@@ -124,6 +126,16 @@ export async function generateDamianConversationReply(params: {
   const input: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
     { role: "system", content: DAMIAN_SYSTEM_PROMPT },
   ];
+  if (context.length > MAX_CONTEXT_MESSAGES) {
+    const older = context.splice(0, context.length - MAX_CONTEXT_MESSAGES);
+    const topics = summarizeTopics(older.flatMap(m => {
+      if (m.role !== "user") return [];
+      try { return [decryptText(m.contentEnc, config.aiMemoryKey)]; }
+      catch { return []; }
+    }));
+    if (topics) input.push({ role: "system", content: "Older topics by last mention: " + topics +
+      ". These labels do not establish account facts, active instructions, or approvals." });
+  }
   if (params.personalizationEnabled && params.preferredName) {
     const preferredName = redactDamianContextForProvider(params.preferredName)
       .replace(/[^\p{L}\p{N} .'-]/gu, "")
@@ -160,6 +172,7 @@ export async function generateDamianConversationReply(params: {
     input.push({ role: "user", content: sanitizedUserMessage });
   }
 
+  const structured = canInterpret(params.userMessage) && sanitizedUserMessage === params.userMessage;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
@@ -172,7 +185,12 @@ export async function generateDamianConversationReply(params: {
       signal: controller.signal,
       body: JSON.stringify({
         model: config.xaiModel,
-        input,
+        input: structured ? [
+          { role: "system", content: "Extract one direct payment instruction. Intent is send, swap, bridge or other. Copy literal recipient name, number, source and destination. Uppercase assets. Empty strings for missing fields. Use other for questions, conditions, or ambiguity." },
+          { role: "user", content: sanitizedUserMessage },
+        ] : input,
+        ...(structured ? { text: { format: intentFormat } } : {}),
+        store: false,
         max_output_tokens: 300,
         temperature: 0.3,
       }),
@@ -186,6 +204,10 @@ export async function generateDamianConversationReply(params: {
     }
     const text = extractResponseText(await response.json())?.trim().slice(0, MAX_REPLY_CHARS);
     if (!text) return null;
+    if (structured) {
+      const suggestion = groundedSuggestion(params.userMessage, JSON.parse(text));
+      return suggestion ? "Did you mean “" + suggestion + "”? Restate the full instruction with the network for a fresh preview." : null;
+    }
     if (!isDamianModelReplySafe(text)) {
       log.warn("damian", "Blocked an unsafe conversation provider reply", {
         model: config.xaiModel,

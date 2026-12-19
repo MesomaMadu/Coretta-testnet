@@ -107,9 +107,6 @@ function validateSwapRequest(req: SwapRequest): SwapResultBlocked | string {
       message: "Source and destination tokens are the same.",
     };
   }
-  if (!config.kitKey) {
-    return { ok: false, code: "KIT_KEY_MISSING", message: "KIT_KEY is not configured on the server." };
-  }
   if (!config.circleApiKey || !config.circleEntitySecret) {
     return {
       ok: false,
@@ -171,7 +168,7 @@ export async function estimateTokenSwap(req: SwapRequest): Promise<SwapEstimateR
       tokenIn: req.tokenIn,
       tokenOut: req.tokenOut,
       amountIn: validated,
-      config: { kitKey: config.kitKey! },
+      config: { apiKey: config.kitKey },
     });
     const minimumOutput = formatMicroToUsdc(parseUsdcToMicro(estimate.estimatedOutput.amount) * 995n / 1000n);
     if (parseUsdcToMicro(minimumOutput) <= 0n) return { ok: false, code: "AMOUNT_TOO_SMALL", message: "This amount is too small for a protected swap quote." };
@@ -244,7 +241,7 @@ export async function executeTokenSwap(req: SwapRequest): Promise<SwapServiceRes
       tokenOut: req.tokenOut,
       amountIn: amount,
       config: {
-        kitKey: config.kitKey!,
+        apiKey: config.kitKey,
       },
     });
 
@@ -264,7 +261,7 @@ export async function executeTokenSwap(req: SwapRequest): Promise<SwapServiceRes
       tokenOut: req.tokenOut,
       amountIn: amount,
       config: {
-        kitKey: config.kitKey!,
+        apiKey: config.kitKey,
         stopLimit: minimumOutput,
         slippageBps: 0,
       },

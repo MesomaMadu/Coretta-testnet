@@ -38,6 +38,9 @@ import NetworkSonic from "@web3icons/react/icons/networks/NetworkSonic";
 import NetworkUnichain from "@web3icons/react/icons/networks/NetworkUnichain";
 import NetworkWorld from "@web3icons/react/icons/networks/NetworkWorld";
 import NetworkXdc from "@web3icons/react/icons/networks/NetworkXdc";
+import NetworkCronos from "@web3icons/react/icons/networks/NetworkCronos";
+import NetworkPlasma from "@web3icons/react/icons/networks/NetworkPlasma";
+import NetworkXLayer from "@web3icons/react/icons/networks/NetworkXLayer";
 import {
   getDeveloperDiagnosticsEnabled,
   subscribeDeveloperDiagnostics,
@@ -470,6 +473,9 @@ const CHAIN_ICONS: Record<string, typeof NetworkArc> = {
   Unichain_Sepolia: NetworkUnichain,
   World_Chain_Sepolia: NetworkWorld,
   XDC_Apothem: NetworkXdc,
+  Cronos_Testnet: NetworkCronos,
+  Plasma_Testnet: NetworkPlasma,
+  X_Layer_Testnet: NetworkXLayer,
 };
 
 function ChainBalanceRow({ chain }: { chain: ChainBalance }) {

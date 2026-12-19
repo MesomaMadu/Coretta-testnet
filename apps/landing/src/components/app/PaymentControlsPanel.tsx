@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, getApiToken } from "@/lib/api";
 import { CCTP_EVM_TESTNET_DESTINATIONS, supportsCctpScaDestination, formatMicroToUsdc } from "@coretta/shared";
 import SmartArrivalPayment from "./SmartArrivalPayment";
+import { CHAIN_ICONS } from "./chain-icons";
+import { Network } from "lucide-react";
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
 
 type Guard = { version: number; frozen: boolean; dailyUsdcMicro: string; dailyEurcMicro: string;
   perPaymentMicro: string; dailyPaymentCount: number; trustedOnly: boolean; trustedRecipients: string[] };
@@ -23,6 +26,7 @@ export default function PaymentControlsPanel() {
   const [profile, setProfile] = useState<Profile>({ version: 0, payId: "", chain: "Arc_Testnet", asset: "USDC", enabled: false });
   const [operations, setOperations] = useState<Operation[] | null>(null);
   const [gateway, setGateway] = useState<Gateway | null>(null);
+  const [showAddress] = useDisplayPreference("smartAddr");
   const [receipt, setReceipt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -160,8 +164,28 @@ export default function PaymentControlsPanel() {
       <h2 id="gateway-title" className="font-semibold">Gateway balance · read-only testnet</h2>
       <p className="text-sm text-black/65">Gateway deposits are separate from wallet balances. Depositing and spending are disabled until the approved fee ceiling can be enforced. Gateway's standard fund-removal process has a seven-day delay.</p>
       <button className={button} disabled={busy || !online} onClick={() => run(async (current) => { setGateway(null); const value = await apiFetch<Gateway>("/v1/gateway/balances"); if (current()) setGateway(value); })}>Check Gateway balances</button>
-      {gateway ? <div className="space-y-3 text-sm"><p>Confirmed: {gateway.totalConfirmedBalance} USDC</p><p>Pending: {gateway.totalPendingBalance ?? "Unavailable"} USDC</p>
-        {gateway.breakdown.map((account) => <div key={account.depositor}><p className="break-all text-xs text-black/60">{account.depositor}</p><ul>{account.breakdown.map((chain) => <li key={chain.chain} className="py-1">{chain.chain}: {chain.confirmedBalance} USDC confirmed, {chain.pendingBalance ?? "unavailable"} pending</li>)}</ul></div>)}
+      {gateway ? <div className="space-y-4 text-sm">
+        <dl className="grid grid-cols-2 gap-2 rounded-2xl bg-violet-50 p-4">
+          <div><dt className="text-xs text-violet-900">Confirmed</dt><dd className="mt-1 break-words font-semibold tabular-nums">{gateway.totalConfirmedBalance} USDC</dd></div>
+          <div><dt className="text-xs text-violet-900">Pending</dt><dd className="mt-1 break-words font-semibold tabular-nums">{gateway.totalPendingBalance == null ? "Unavailable" : gateway.totalPendingBalance + " USDC"}</dd></div>
+        </dl>
+        {gateway.breakdown.map((account, index) => <div key={account.depositor}>
+          <p className="mb-3 break-all text-xs text-slate-600">{showAddress ? account.depositor : "Wallet " + (index + 1)}</p>
+          <table className="w-full table-fixed text-left text-xs">
+            <caption className="sr-only">Gateway balances in USDC by network</caption>
+            <thead className="text-slate-600"><tr><th className="w-[45%] py-2 font-medium">Network</th>
+              <th className="text-right font-medium">Confirmed<br/>USDC</th><th className="text-right font-medium">Pending<br/>USDC</th></tr></thead>
+            <tbody>{account.breakdown.map(chain => {
+              const Icon = CHAIN_ICONS[chain.chain] ?? Network;
+              const label = chain.chain.replaceAll("_", " ").replace(/\b(Sepolia|Testnet|Amoy|Fuji)\b/g, word => word.toLowerCase());
+              return <tr key={chain.chain} className="border-t border-violet-100">
+                <th scope="row" className="py-3 pr-1 font-medium"><span className="flex items-center gap-2"><Icon aria-hidden className="size-5 shrink-0"/><span className="break-words">{label}</span></span></th>
+                <td className="break-all text-right tabular-nums">{chain.confirmedBalance}</td>
+                <td className="break-words text-right tabular-nums">{chain.pendingBalance ?? "Unavailable"}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>)}
         <p className="text-xs text-black/60">Checked {new Date(gateway.checkedAt).toLocaleString()}</p></div> : <p className="text-sm text-black/60">Balance not verified. This doesn't mean zero.</p>}
     </section>}
   </div>;

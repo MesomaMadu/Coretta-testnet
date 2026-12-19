@@ -6,7 +6,12 @@ import { formatUnits } from "viem";
 import { parseUserIntent } from "@/lib/agent/intent-parser";
 import { selectPaymentInstruction, type PendingPaymentInstructions } from "@/lib/agent/payment-instructions";
 import { emailAddressQuestion } from "@/lib/agent/send-language";
-import { completePaymentClarification, paymentClarification, isPaymentCancellation } from "@/lib/agent/payment-language";
+import { isPaymentCancellation } from "@/lib/agent/payment-language";
+import { advanceConversation, recoverConversation, type Working } from "@/lib/agent/conversation";
+import { insightTopic, marketBrief, type Market } from "@/lib/remittance-intelligence";
+import { chartCaption, parseChart } from "@/lib/agent/token-chart";
+import { pricePreference, parsePrice, priceAnswer, unavailablePrice, type PriceContext, type PriceResult } from "@/lib/agent/token-price";
+import { askEarn } from "@/lib/agent/earn";
 import { parsePaymentControlsIntent } from "@/lib/agent/payment-controls-language";
 import { externalRecipientSaveCandidate } from "@/lib/agent/recipient-save";
 import {
@@ -43,7 +48,7 @@ import type {
   TransactionDraft,
 } from "@/lib/agent/types";
 import { AGENT_NAME } from "@/lib/brand";
-import { apiFetch, getApiToken } from "@/lib/api";
+import { ApiError, apiFetch, getApiToken } from "@/lib/api";
 import {
   reconcileTransactionApproval,
   upsertTransaction,
@@ -135,7 +140,8 @@ export function useAgentChat(greeting?: string) {
     useState<PendingRecipientSave | null>(null);
   const lockedRef = useRef<TransactionPreview | null>(null);
   const pendingDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
-  const pendingInstructionRef = useRef<{ text: string; token: string | null; epoch: number } | null>(null);
+  const workingRef = useRef<Working | undefined>(undefined);
+  const marketRef = useRef<{context: PriceContext; epoch:number; token:ReturnType<typeof getApiToken>} | null>(null);
   const paymentInstructionsRef = useRef<(PendingPaymentInstructions & { token: string | null; epoch: number }) | null>(null);
   const lastFailedDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
   const lastTerminalWasFailureRef = useRef(false);
@@ -155,6 +161,7 @@ export function useAgentChat(greeting?: string) {
     paymentInstructionsRef.current = null;
     conversationEpochRef.current += 1;
     pendingDraftRef.current = null;
+    workingRef.current = undefined;
     lastFailedDraftRef.current = null;
     lastTerminalWasFailureRef.current = false;
     intentEpochRef.current += 1;
@@ -303,6 +310,8 @@ export function useAgentChat(greeting?: string) {
     const epoch = ++conversationEpochRef.current;
     const token = getApiToken();
     pendingDraftRef.current = null;
+    workingRef.current = undefined;
+    lastFailedDraftRef.current = null;
     intentEpochRef.current += 1;
     const response = await apiFetch<{
       conversation: { id: string; title: string; status: "ACTIVE" | "ARCHIVED" };
@@ -328,6 +337,8 @@ export function useAgentChat(greeting?: string) {
     }
     setConversationId(response.conversation.id);
     conversationIdRef.current = response.conversation.id;
+    workingRef.current = memoryEnabled && response.conversation.status === "ACTIVE"
+      ? recoverConversation(response.messages) : undefined;
     setMessages(
       response.messages.length
         ? response.messages.map((message) => ({
@@ -344,13 +355,14 @@ export function useAgentChat(greeting?: string) {
     lockedRef.current = null;
     setPhase("idle");
     setHistoryOpen(false);
-  }, [greeting, executionsInFlight]);
+  }, [greeting, executionsInFlight, memoryEnabled]);
 
   const startNewConversation = useCallback(async () => {
     if (executionsInFlight > 0) return;
     paymentInstructionsRef.current = null;
     conversationEpochRef.current += 1;
     pendingDraftRef.current = null;
+    workingRef.current = undefined;
     lastFailedDraftRef.current = null;
     lastTerminalWasFailureRef.current = false;
     intentEpochRef.current += 1;
@@ -392,18 +404,32 @@ export function useAgentChat(greeting?: string) {
     if (initializedSessionTokenRef.current) resetSession();
     initializedSessionTokenRef.current = token;
     (async () => {
+    const openingEpoch = conversationEpochRef.current;
+    const initialIntent = intentEpochRef.current;
       try {
         const session = await apiFetch<{
           memoryEnabled: boolean;
           transactionHistoryEnabled: boolean;
           savedRecipientsEnabled: boolean;
           conversations: ConversationSummary[];
+          activeConversation?: { conversation: { id: string }; messages: Array<{
+            id: string; role: AgentMessage["role"]; content: string; createdAt: string;
+          }> } | null;
         }>("/v1/ai/session");
         if (getApiToken() !== token) return;
         setMemoryEnabled(session.memoryEnabled);
         setTransactionHistoryEnabled(session.transactionHistoryEnabled);
         setSavedRecipientsEnabled(session.savedRecipientsEnabled);
         setConversations(session.conversations);
+        const active = session.activeConversation;
+        if (session.memoryEnabled && active && !conversationIdRef.current && openingEpoch === conversationEpochRef.current &&
+            initialIntent === intentEpochRef.current && active.messages.length) {
+          conversationIdRef.current = active.conversation.id;
+          setConversationId(active.conversation.id);
+          workingRef.current = recoverConversation(active.messages);
+          setMessages(active.messages.map(m => ({ id: "history_" + m.id, serverId: m.id, role: m.role,
+            content: m.content, timestamp: Date.parse(m.createdAt), delivery: "sent" as const })));
+        }
       } catch {
         initializedSessionTokenRef.current = null;
         setMemoryEnabled(false);
@@ -593,13 +619,17 @@ export function useAgentChat(greeting?: string) {
     if (!trimmed) return;
     const requestEpoch = ++intentEpochRef.current;
     const sessionToken = getApiToken();
+    const market = marketRef.current;
+    marketRef.current = null;
+    const epoch = conversationEpochRef.current;
+    const prior = market && market.epoch === epoch && market.token === sessionToken ? market.context : undefined;
+    const preference = pricePreference(trimmed, prior && Date.now()-prior.updated < 600000 ? prior : undefined);
+    const price = parsePrice(preference.text, prior);
     const instructionList = paymentInstructionsRef.current;
-    const instructionSelection = selectPaymentInstruction(trimmed,
+    const instructionSelection = !instructionList && workingRef.current && /^\d+$/.test(trimmed) ? null : selectPaymentInstruction(trimmed,
       instructionList?.token === sessionToken && instructionList.epoch === conversationEpochRef.current ? instructionList : null);
-    const pendingInstruction = pendingInstructionRef.current;
-    const completedInstruction = completePaymentClarification(trimmed,
-      pendingInstruction?.token === sessionToken && pendingInstruction.epoch === conversationEpochRef.current ? pendingInstruction.text : null);
-    pendingInstructionRef.current = null;
+    const turn = advanceConversation(trimmed, workingRef.current);
+    const completedInstruction = turn.instruction;
     const requestIsCurrent = () => intentEpochRef.current === requestEpoch && getApiToken() === sessionToken;
     const responseLength = inferDamianResponseLength(trimmed);
     responseLengthRef.current = responseLength;
@@ -631,12 +661,69 @@ export function useAgentChat(greeting?: string) {
     await new Promise((r) => setTimeout(r, 400));
     if (!requestIsCurrent()) return;
 
-    if (instructionSelection && "message" in instructionSelection) {
+    if (!price && instructionSelection && "message" in instructionSelection) {
       const response = msg("assistant", instructionSelection.message);
       setMessages((current) => [...current, response]);
       void persistMessage("assistant", response.content, response.id);
       setPhase("idle");
       return;
+    }
+
+    const answer = (content: string, marketChart?:AgentMessage['marketChart']) => {
+      if (!requestIsCurrent()) return;
+      const reply = msg("assistant", content);
+      if (marketChart) reply.marketChart = marketChart;
+      setMessages(current => [...current, reply]);
+      void persistMessage("assistant", content, reply.id);
+      setPhase("idle");
+    };
+    if (isPaymentCancellation(trimmed) && (!pendingRecipientSave || !/^(?:no|nope|cancel|never mind)[.!]?$/i.test(trimmed))) {
+      paymentInstructionsRef.current = null;
+      pendingDraftRef.current = null;
+      workingRef.current = undefined;
+      lastFailedDraftRef.current = null;
+      setPendingRecipientSave(null);
+      return answer("I’ve cleared the unfinished draft. This won’t reverse any payment already submitted.");
+    }
+    const chart = preference.hideChart ? null : parseChart(trimmed);
+    if (chart) {
+      if (typeof chart === "string") return answer(chart);
+      marketRef.current = {context:{token:chart.token,updated:Date.now()},epoch,token:sessionToken};
+      return answer(chartCaption(chart));
+    }
+    if (price) {
+      if (typeof price === "string") return answer(price);
+      try {
+        const result = await apiFetch<PriceResult>("/v1/market/price", {
+          method:"POST", auth:false, body:JSON.stringify(price), signal:AbortSignal.timeout(18000),
+        });
+        if (!requestIsCurrent() || epoch !== conversationEpochRef.current) return;
+        const reply = priceAnswer(price,result);
+        const hideChart = preference.hideChart || Boolean(prior?.choices && prior.hideChart && price.id);
+        if (reply.context) marketRef.current = {context:{...reply.context,hideChart},epoch,token:sessionToken};
+        return answer(reply.text, !hideChart && reply.context?.id ? {token: price.token.length > 48 ? reply.context.id : price.token,days:1,id:reply.context.id} : undefined);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 429) {
+          return answer("CoinGecko price checks are temporarily limited. Please ask again in a minute.");
+        }
+        return answer(unavailablePrice);
+      }
+    }
+    if (!instructionSelection) workingRef.current = turn.state;
+    if (turn.state?.clarification && !instructionSelection) pendingDraftRef.current = null;
+    if (turn.question && !instructionSelection) {
+      pendingDraftRef.current = null;
+      lastFailedDraftRef.current = null;
+      paymentInstructionsRef.current = null;
+      return answer(turn.question);
+    }
+    const topic = insightTopic(trimmed);
+    if (topic === "market") {
+      try { return answer(marketBrief(await apiFetch<Market>("/v1/market/solana", { auth: false }), Date.now(), trimmed)); }
+      catch { return answer("I couldn't check the current market. Open Coretta Markets from Dashboard and refresh."); }
+    }
+    if (topic === "earn") {
+      return answer((await askEarn(trimmed)).text);
     }
 
     const controlsIntent = parsePaymentControlsIntent(trimmed);
@@ -667,15 +754,6 @@ export function useAgentChat(greeting?: string) {
 
     const affirmative = /^(?:yes|yeah|yep|sure|okay|ok|confirm|save it)[.!]?$/i.test(trimmed);
     const negative = /^(?:no|nope|cancel|never mind|don't save it)[.!]?$/i.test(trimmed);
-    if (!pendingRecipientSave && isPaymentCancellation(trimmed)) {
-      paymentInstructionsRef.current = null;
-      pendingDraftRef.current = null; pendingInstructionRef.current = null; lastFailedDraftRef.current = null;
-      const content = executionsInFlight > 0
-        ? "I've cleared the unfinished draft. Already submitted payments keep processing and can't be reversed here. Check Activity for their status."
-        : "I've cleared the unfinished draft. Nothing else will be prepared from it. This doesn't reverse any previously submitted payment.";
-      const reply = msg("assistant", content);
-      setMessages((current) => [...current, reply]); void persistMessage("assistant", content, reply.id); setPhase("idle"); return;
-    }
 
     if (pendingRecipientSave) {
       if (negative) {
@@ -1151,6 +1229,17 @@ export function useAgentChat(greeting?: string) {
                 ? "today"
                 : undefined;
 
+    if (/^(?:how much (?:did i (?:spend|send|pay)|have i (?:sent|spent|paid))|(?:show )?my spending) (?:today|yesterday|last (?:7|30) days|this month|last month)[?.!]*$/i.test(trimmed)) {
+      if (!transactionHistoryEnabled) return answer("Enable transaction history in Settings to check settled transfers.");
+      try {
+        const summary = await apiFetch<{ totals: Array<{ amount: string; asset: string }> }>("/v1/ai/transactions/summary", {
+          method: "POST", body: JSON.stringify({ period: historyPeriod, timezoneOffsetMinutes: new Date().getTimezoneOffset() }),
+        });
+        return answer("Settled outgoing transfers created in that period: " +
+          (summary.totals.map(t => t.amount + " " + t.asset).join(", ") || "none found") +
+          ". This excludes fees and activity outside the transfer history.");
+      } catch { return answer("I couldn't verify your settled transfers for that period."); }
+    }
     if (asksHistoryQuestion) {
       if (!transactionHistoryEnabled) {
         const content = composeDamianResponse(
@@ -1378,9 +1467,6 @@ export function useAgentChat(greeting?: string) {
           token: sessionToken, epoch: conversationEpochRef.current,
         };
       }
-      if (result.reason !== "blocked" && paymentClarification(intentInput)) {
-        pendingInstructionRef.current = { text: intentInput, token: sessionToken, epoch: conversationEpochRef.current };
-      }
       if (result.draft) {
         pendingDraftRef.current = {
           draft: structuredClone(result.draft),
@@ -1423,6 +1509,7 @@ export function useAgentChat(greeting?: string) {
       return;
     }
 
+    workingRef.current = undefined;
     const previewBase = { ...result.preview };
     if (!requestIsCurrent()) return;
     // A new standalone payment replaces the list. Corrections and selected parts retain it.
@@ -1520,6 +1607,9 @@ export function useAgentChat(greeting?: string) {
       !recipientLooksLikeEmail &&
       !recipientIsPlaceholder
     ) {
+      if (previewBase.sourceChain && previewBase.sourceChain !== "Arc_Testnet") {
+        return answer("Saved names are verified on Arc only. Please give the full address or a registered Coretta email for " + previewBase.network + ".");
+      }
       if (!savedRecipientsEnabled) {
         const content =
           "Saved recipients are off, so I can't resolve that label. Paste the full address or enable Saved recipients in Settings.";
@@ -1582,6 +1672,9 @@ export function useAgentChat(greeting?: string) {
         if (entry.identityType !== "name") {
           resolvedBatch.push(entry);
           continue;
+        }
+        if (previewBase.sourceChain && previewBase.sourceChain !== "Arc_Testnet") {
+          return answer("Use an address or registered email for every recipient on " + previewBase.network + ". Saved names are verified on Arc only.");
         }
         if (!savedRecipientsEnabled) {
           const content = `Saved recipients are off, so I can't resolve ${entry.name}. Paste a full address or email, or enable Saved recipients in Settings.`;
@@ -2369,7 +2462,7 @@ export function useAgentChat(greeting?: string) {
 
   const cancelPreview = useCallback(() => {
     paymentInstructionsRef.current = null;
-    pendingInstructionRef.current = null;
+    workingRef.current = undefined;
     pendingDraftRef.current = null;
     intentEpochRef.current += 1;
     const cancelled = lockedRef.current;

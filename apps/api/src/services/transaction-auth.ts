@@ -131,6 +131,17 @@ export async function authorizeArrival(params: {
   await consumeTransactionNonce(params.user.id, intent.nonce);
 }
 
+export async function authorizeEarn(params: {
+  user: AuthUser; message: string; signature: string; quoteToken: string;
+}) {
+  const { intent } = await verifyAuthorization(params);
+  if (intent.action !== "earn" || intent.quoteToken !== params.quoteToken ||
+      typeof intent.nonce !== "string" || !/^[a-f0-9-]{36}$/i.test(intent.nonce)) {
+    throw new Error("TRANSACTION_INTENT_MISMATCH");
+  }
+  await consumeTransactionNonce(params.user.id, intent.nonce);
+}
+
 export async function authorizeNetworkSend(params: {
   user: AuthUser; message: string; signature: string; quoteToken: string;
 }) {

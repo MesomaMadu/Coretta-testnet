@@ -1,11 +1,11 @@
-import { defineChain } from "viem";
+import { defineChain, type Chain } from "viem";
 import {
   ARC_TESTNET_CHAIN_ID,
   ARC_TESTNET_RPC,
   ARC_EXPLORER,
 } from "@coretta/shared";
 
-export const arcTestnet = defineChain({
+export const arcTestnet: Chain = defineChain({
   id: ARC_TESTNET_CHAIN_ID,
   name: "Arc Testnet",
   nativeCurrency: {

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ChartNoAxesCombined, ShieldCheck, Sprout, ScanLine } from "lucide-react";
 import { AGENT_NAME, BRAND_NAME } from "@/lib/brand";
 
 /**
@@ -20,15 +20,15 @@ export default function HaloDamianSection() {
               className="mt-3 text-4xl font-medium leading-tight text-black md:text-5xl"
               style={{ letterSpacing: "-0.03em" }}
             >
-              Your remittance copilot
+              Move money in your own words
             </h2>
             <p className="mt-5 max-w-md text-base leading-relaxed text-black/65">
-              Ask {AGENT_NAME} to send, swap, bridge, split a batch, check balances,
-              find transactions, explain routes, or retry a recorded failure.
+              Ask {AGENT_NAME} to check your balance, swap tokens, bridge across networks
+              or split a payment. Review the amount, route and fees before you approve.
             </p>
             <p className="mt-4 max-w-md text-base leading-relaxed text-black/65">
-              Nothing moves until you approve the locked preview. {BRAND_NAME} asks for
-              wallet authorization when your account requires it.
+              Find a receipt, check a pending transfer or ask how to retry a failed payment.
+              {BRAND_NAME} asks for wallet authorization when required.
             </p>
             <Link
               href="/app"
@@ -40,31 +40,20 @@ export default function HaloDamianSection() {
               </span>
             </Link>
           </div>
-          <div className="rounded-2xl border border-black/10 bg-[#F5F5F5] p-6">
-            <p className="text-xs font-medium uppercase tracking-wider text-black/45">
-              How {AGENT_NAME} works
-            </p>
-            <ul className="mt-4 space-y-4 text-sm text-black/70">
-              <li className="flex gap-3">
-                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black text-[11px] font-semibold text-white">
-                  1
-                </span>
-                <span>Say who to pay, how much, and which asset you want to use.</span>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {[
+              { Icon: ChartNoAxesCombined, title: "Token charts", text: "Ask for a CoinGecko price chart. See how a token moved over 24 hours or up to 90 days." },
+              { Icon: ShieldCheck, title: "Coretta Guard", text: "Set spending limits, restrict recipients or pause payments. Ask Damian to check your rules." },
+              { Icon: Sprout, title: "Coretta Earn", text: "Explore Aave with test USDC. Ask about the variable APY, your balance and withdrawal risks." },
+              { Icon: ScanLine, title: "Smart Arrival", text: "Request the exact amount you need. The sender reviews any conversion and fees before paying." },
+            ].map(({ Icon, title, text }) => (
+              <li key={title} className="rounded-2xl bg-[#f6f4fc] p-5">
+                <span className="mb-5 inline-flex rounded-xl bg-white p-3 text-[#7452cf] shadow-sm"><Icon size={21} aria-hidden /></span>
+                <h3 className="text-base font-semibold text-[#302541]">{title}</h3>
+                <p className="mt-2 text-sm leading-6 text-[#554d64]">{text}</p>
               </li>
-              <li className="flex gap-3">
-                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black text-[11px] font-semibold text-white">
-                  2
-                </span>
-                <span>{AGENT_NAME} builds a locked preview with amount, recipient, and route.</span>
-              </li>
-              <li className="flex gap-3">
-                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black text-[11px] font-semibold text-white">
-                  3
-                </span>
-                <span>You approve the plan. Wallet authorization appears when your account requires it.</span>
-              </li>
-            </ul>
-          </div>
+            ))}
+          </ul>
         </div>
       </div>
     </section>

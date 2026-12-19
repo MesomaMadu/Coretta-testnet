@@ -1,8 +1,12 @@
 /** Arc Testnet — verified in Arc docs */
 export const ARC_TESTNET_CHAIN_ID = 5042002;
 
-export const ARC_TESTNET_RPC =
-  process.env.ARC_TESTNET_RPC_URL ?? "https://rpc.testnet.arc.network";
+export function arcTestnetRpc(url?: string) {
+  const endpoint = url?.trim();
+  return !endpoint || /^https:\/\/rpc\.testnet\.arc\.network\/?$/i.test(endpoint)
+    ? "https://rpc.testnet.arc.io" : endpoint;
+}
+export const ARC_TESTNET_RPC = arcTestnetRpc(process.env.ARC_TESTNET_RPC_URL);
 
 export const ARC_EXPLORER = "https://testnet.arcscan.app";
 
@@ -62,6 +66,7 @@ export interface RemitRequest {
 }
 
 export type TransactionAuthorizationIntent =
+  | { action: "earn"; quoteToken: string; nonce: string }
   | { action: "network_send"; quoteToken: string; nonce: string }
   | {
       action: "arrival";

@@ -1,0 +1,82 @@
+.damian-room {--chat-width: min(92%, 950px);background:#fff;color:var(--ink);container-type:inline-size}
+.damian-head {display:flex;align-items:center;gap:7px;border-bottom:1px solid #efedf5;padding:13px 3%;flex:none}
+.damian-actions>button,.damian-actions>div>button,.replace-prompt button {display:flex;align-items:center;justify-content:center;gap:7px;border:1px solid #e9e5f3;background:white;border-radius:40px;color:#504661;padding:10px 14px;font-size:12px;line-height:16px;font-weight:500}
+.damian-actions .damian-new {background:#302643;color:white;border-color:#302643;box-shadow:0 5px 13px -6px #34244877}
+.damian-actions>div {z-index:12}
+.damian-actions button:disabled,.prompt-list button:disabled {opacity:.6}
+.prompt-scroll {display:flex;flex-direction:column;overflow-y:auto;min-height:0;flex:1;scrollbar-width:thin;scrollbar-gutter:stable both-edges}
+.prompt-overlay {position:absolute;inset:0;z-index:5;background:rgb(248 246 255 / .45);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);overscroll-behavior:contain}
+.prompt-overlay .prompt-compact {background:white;border-radius:26px 26px 0 0;padding:22px 0 0;box-shadow:0 -12px 48px #3924610d}
+.prompt-overlay .prompt-compact>h2,.prompt-overlay .prompt-filters {margin-inline:4%}
+@media(prefers-reduced-motion:no-preference){.prompt-overlay .prompt-compact {animation:workspace-in .5s var(--glide)}}
+.prompt-home {width:min(92cqw,950px);margin:auto auto 0;padding-top:clamp(22px,5vh,72px)}
+.prompt-home h1 {margin:0 0 clamp(28px,6vh,74px);font-size:clamp(34px,5.1cqw,61px);font-weight:550;letter-spacing:-.052em;line-height:1.12;overflow-wrap:anywhere}
+.prompt-home h1 span {color:#92899f;font-weight:450}
+.prompt-home h2 {font-size:15px;letter-spacing:-.02em;font-weight:550}
+.prompt-filters {display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:14px 0 clamp(24px,4vh,50px)}
+.prompt-filters button {position:relative;isolation:isolate;border-radius:40px;box-shadow:inset 0 0 0 1px #eae6f3;color:#655a76;min-width:95px;padding:11px 20px;font-size:13px}
+.prompt-filters button[aria-pressed=true] {color:white}
+.prompt-filters button span {position:absolute;inset:0;background:#8563df;z-index:-1;border-radius:40px;box-shadow:0 6px 16px -7px #7258ce88}
+.prompt-tray,.damian-room[data-templates=true] .damian-form {background:#f5f3fc;padding:clamp(16px,2.5cqw,28px)}
+.prompt-tray {border-radius:26px 26px 0 0}
+.prompt-tray h2 {margin:0 0 15px}
+.prompt-list {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.prompt-list button {text-align:left;display:grid;align-items:start;grid-template-columns:1fr auto;gap:22px 5px;border-radius:20px;background:white;border:1px solid #ede9f7;padding:clamp(14px,2cqw,23px);box-shadow:0 3px 8px #3a187504;animation:workspace-in .62s var(--glide) backwards}
+.prompt-list button:nth-child(2) {animation-delay:.06s}
+.prompt-list button:nth-child(3) {animation-delay:.12s}
+.prompt-list button>span {display:grid;place-items:center;width:40px;height:40px;border-radius:13px;background:#ece7ff;color:#7548d2}
+.prompt-list button:nth-child(2)>span {color:#258a89;background:#dff7f5}
+.prompt-list button:nth-child(3)>span {color:#596bca;background:#e9edff}
+.prompt-list button>svg {color:#898299}
+.prompt-list strong {grid-column:1/-1;align-self:end;font-size:clamp(14px,1.55cqw,17px);letter-spacing:-.02em;font-weight:500;color:#403950}
+.damian-form {width:var(--chat-width);margin:0 auto clamp(16px,3.6vh,50px);max-width:800px}
+.damian-room[data-templates=true] .damian-form {max-width:none;padding-top:6px;border-radius:0 0 26px 26px}
+.damian-composer {display:flex;align-items:center;gap:5px;padding:8px;background:#fff;border:1px solid #e8e3f3;border-radius:35px;box-shadow:0 5px 22px #3320560a;transition:border-color .5s,box-shadow .5s}
+.damian-composer:focus-within {border-color:#b29ce9;box-shadow:0 5px 22px #6d3fb413}
+.damian-composer input {color:#292338;padding:8px 12px}
+.damian-composer input::placeholder {color:#888195}
+.damian-composer button[type=submit] {background:#342552;border-radius:50%;color:white}
+.damian-composer button:disabled {opacity:.5}
+.prompt-open {display:grid;place-items:center;border-radius:50%;width:39px;height:39px;flex:none;background:#f5f1ff;color:#684caf}
+.replace-prompt {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;font-size:13px;padding:10px;overflow-wrap:anywhere;max-height:130px;overflow:auto}
+@media(hover:hover){
+ .prompt-list button:not(:disabled):hover {translate:0 -4px;box-shadow:0 10px 25px #58329a12;border-color:#cfc2f3}
+ .prompt-filters button:hover,.damian-actions>button:not(.damian-new):hover {background:#f4f0fd}
+ .damian-actions .damian-new:hover,.damian-composer button[type=submit]:hover {background:#594289}
+}
+@media (max-height:800px) {
+ @container (min-width:641px) {
+  .prompt-home {padding-top:16px}
+  .prompt-home h1 {font-size:clamp(34px,6.5vh,50px);margin-bottom:clamp(18px,4vh,32px)}
+  .prompt-filters {margin:10px 0 20px}
+  .prompt-tray {padding-block:18px 12px}
+  .prompt-list button {padding-block:16px;row-gap:16px}
+  .damian-room[data-templates=true] .damian-form {padding-bottom:18px;margin-bottom:20px}
+ }
+}
+@container (max-width:640px) {
+ .damian-head {padding:8px 10px;gap:3px}
+ .damian-actions {gap:4px}
+ .damian-actions>button,.damian-actions>div>button {width:37px;height:37px;padding:0}
+ .damian-actions button>span {display:none}
+ .prompt-home {padding-top:22px;display:flex;flex-direction:column}
+ .prompt-home:not(.prompt-compact) {flex:1 0 auto}
+ .prompt-home h1 {font-size:clamp(28px,7.8cqw,38px);margin:clamp(0px,calc(25dvh - 165px),72px) 0 auto;padding-bottom:26px}
+ .prompt-filters {gap:6px;margin:10px 0 19px}
+ .prompt-filters button {font-size:12px;min-width:0;padding:10px clamp(6px,1.85cqw,12px);flex:auto}
+ @container (max-width:379px) {
+  .prompt-filters {display:grid;grid-template-columns:repeat(6,1fr)}
+  .prompt-filters button {grid-column:span 2}
+  .prompt-filters button:nth-child(n+4) {grid-column:span 3}
+ }
+ .prompt-list {grid-template-columns:1fr;gap:7px}
+ .prompt-list button {display:flex;gap:11px;align-items:center;padding:10px 13px;border-radius:15px}
+ .prompt-list button>span {flex:none;width:35px;height:35px}
+ .prompt-list button>svg {order:1;margin-left:auto;flex:none}
+ .prompt-list strong {align-self:center}
+ .prompt-tray,.damian-room[data-templates=true] .damian-form {padding:12px}
+ .prompt-tray h2 {margin:2px 0 10px 4px}
+ .damian-form {margin-bottom:10px}
+ .damian-composer {padding:5px;gap:1px}
+ .damian-composer input {font-size:16px;padding-inline:8px}
+}

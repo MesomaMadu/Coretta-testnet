@@ -67,7 +67,7 @@ export function parseTransactionFollowUp(
     : pendingBridgeBatchRecipient
       ? accountBridgeRecipient
     : null;
-  const amountEdit = /^(?:(?:actually|instead|no),?\s+)?(?:make (?:it|that|the amount)|change (?:it|that|the amount) to|use|send|swap|bridge)\s+(\d+(?:\.\d+)?)(?:\s+(USDC|EURC))?(?:\s+instead)?$/i.exec(text);
+  const amountEdit = /^(?:(?:ok(?:ay)?|actually|instead|no),?\s+)?(?:make (?:it|that|the amount)|change (?:it|that|the amount) to|use|send|swap|bridge)\s+(\d+(?:\.\d+)?)(?:\s+(USDC|EURC))?(?:\s+instead)?$/i.exec(text);
   if (amountEdit) {
     if (!previous) return clarification("Which payment should I change? State its amount, asset, and recipient or destination.");
     if (previous.bridgeOperationId || previous.bridgeBatchId) return clarification("A submitted bridge's amount can't be edited. Check its receipt before preparing a separate payment.");

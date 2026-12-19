@@ -1,37 +1,23 @@
 "use client";
 
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
+import { ProfilePhoto, useProfilePhoto } from "./ProfilePhoto";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { motion } from "framer-motion";
+import CRLogo from "@/components/shared/CRLogo";
+import "./dashboard.css";
 import {
-  ArrowDownLeft,
+  ArrowDownLeft, Bell, Check, Copy, ReceiptText, UserRound,
   ArrowUpRight,
+  ChartNoAxesCombined,
   CheckCircle2,
   Clock3,
   RefreshCw,
   Search,
   XCircle,
 } from "lucide-react";
-import NetworkArc from "@web3icons/react/icons/networks/NetworkArc";
-import NetworkArbitrumSepolia from "@web3icons/react/icons/networks/NetworkArbitrumSepolia";
-import NetworkAvalancheFuji from "@web3icons/react/icons/networks/NetworkAvalancheFuji";
-import NetworkBaseSepolia from "@web3icons/react/icons/networks/NetworkBaseSepolia";
-import NetworkCodex from "@web3icons/react/icons/networks/NetworkCodex";
-import NetworkEdgeless from "@web3icons/react/icons/networks/NetworkEdgeless";
-import NetworkEthereum from "@web3icons/react/icons/networks/NetworkEthereum";
-import NetworkHyperEvm from "@web3icons/react/icons/networks/NetworkHyperEvm";
-import NetworkInjective from "@web3icons/react/icons/networks/NetworkInjective";
-import NetworkInk from "@web3icons/react/icons/networks/NetworkInk";
-import NetworkLineaSepolia from "@web3icons/react/icons/networks/NetworkLineaSepolia";
-import NetworkMonadTestnet from "@web3icons/react/icons/networks/NetworkMonadTestnet";
-import NetworkOptimismSepolia from "@web3icons/react/icons/networks/NetworkOptimismSepolia";
-import NetworkPlume from "@web3icons/react/icons/networks/NetworkPlume";
-import NetworkPolygonAmoy from "@web3icons/react/icons/networks/NetworkPolygonAmoy";
-import NetworkSeiNetwork from "@web3icons/react/icons/networks/NetworkSeiNetwork";
-import NetworkSonic from "@web3icons/react/icons/networks/NetworkSonic";
-import NetworkUnichain from "@web3icons/react/icons/networks/NetworkUnichain";
-import NetworkWorld from "@web3icons/react/icons/networks/NetworkWorld";
-import NetworkXdc from "@web3icons/react/icons/networks/NetworkXdc";
+import { CHAIN_ICONS } from "./chain-icons";
 import { apiFetch, getApiToken } from "@/lib/api";
 import { useActivityFeed, type ActivityItem } from "@/hooks/useActivityFeed";
 import { useProfile } from "@/hooks/useProfile";
@@ -83,28 +69,6 @@ const CHAIN_COLORS: Record<string, string> = {
   XDC_Apothem: "#1C8A9E",
 };
 
-const CHAIN_ICONS: Record<string, typeof NetworkArc> = {
-  Arc_Testnet: NetworkArc,
-  Arbitrum_Sepolia: NetworkArbitrumSepolia,
-  Avalanche_Fuji: NetworkAvalancheFuji,
-  Base_Sepolia: NetworkBaseSepolia,
-  Codex_Testnet: NetworkCodex,
-  Edge_Testnet: NetworkEdgeless,
-  Ethereum_Sepolia: NetworkEthereum,
-  HyperEVM_Testnet: NetworkHyperEvm,
-  Injective_Testnet: NetworkInjective,
-  Ink_Testnet: NetworkInk,
-  Linea_Sepolia: NetworkLineaSepolia,
-  Monad_Testnet: NetworkMonadTestnet,
-  Optimism_Sepolia: NetworkOptimismSepolia,
-  Plume_Testnet: NetworkPlume,
-  Polygon_Amoy_Testnet: NetworkPolygonAmoy,
-  Sei_Testnet: NetworkSeiNetwork,
-  Sonic_Testnet: NetworkSonic,
-  Unichain_Sepolia: NetworkUnichain,
-  World_Chain_Sepolia: NetworkWorld,
-  XDC_Apothem: NetworkXdc,
-};
 
 function displayBalance(value: string | null | undefined) {
   if (value == null) return "Unavailable";
@@ -121,22 +85,31 @@ function activityAmount(item: ActivityItem) {
   return Number.isFinite(number) ? number : 0;
 }
 
-export default function CorettaDashboard() {
+interface DashboardProps {
+  onOpen: (view: "settings" | "account" | "activity" | "approvals" | "chat") => void;
+  onConnect: () => void;
+  unreadCount: number;
+}
+
+export default function CorettaDashboard({onOpen,onConnect,unreadCount}:DashboardProps) {
   const [query, setQuery] = useState("");
   const [chainSnapshot, setChainBalances] = useState<ChainBalanceResult | null>(null);
   const chainRequest = useRef(0);
   const [chainLoading, setChainLoading] = useState(false);
   const { profile } = useProfile();
   const { smartWalletAddress, smartWalletActive, identityConnected } = useWalletSession();
+  const [showAddress] = useDisplayPreference("smartAddr");
+  const photo = useProfilePhoto(identityConnected);
   const chainBalances = chainSnapshot?.walletAddress.toLowerCase() === smartWalletAddress?.toLowerCase()
     ? chainSnapshot : null;
   const { usdc, eurc, updatedAt: arcUpdatedAt, refresh: refreshArcBalances } = useWalletBalances();
-  const { items, loading: activityLoading, refresh: refreshActivity } = useActivityFeed();
+  const { items, loading: activityLoading, refresh: refreshActivity, loadError, canShowHistory } = useActivityFeed();
 
   const refreshChains = useCallback(async () => {
     const sequence = ++chainRequest.current;
     const token = getApiToken();
     if (!smartWalletAddress || !token) {
+      setChainLoading(false);
       setChainBalances(null);
       return;
     }
@@ -203,222 +176,200 @@ export default function CorettaDashboard() {
       .join(", ")})`;
   }, [chains]);
 
-  const recent = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return items.slice(0, 5);
-    return items
-      .filter((item) =>
-        [item.label, item.asset, item.amount, item.recipient, item.network]
-          .filter(Boolean)
-          .some((value) => String(value).toLowerCase().includes(normalized)),
-      )
-      .slice(0, 5);
-  }, [items, query]);
-
-  const sevenDaysAgo = Date.now() - 7 * 86_400_000;
-  const week = items.filter((item) => (item.timestamp ?? 0) >= sevenDaysAgo);
-  const completed = week.filter((item) => item.status === "complete").length;
-  const terminal = week.filter((item) => item.status !== "pending").length;
-  const settledRate = terminal ? Math.round((completed / terminal) * 100) : 0;
-  const usdcVolume = week
-    .filter((item) => item.asset === "USDC")
-    .reduce((total, item) => total + activityAmount(item), 0);
-  const name = profile.preferredName?.trim() || "there";
-
+  const [period, setPeriod] = useState(7);
+  const [sort, setSort] = useState("recent");
+  const [copied, setCopied] = useState(false);
+  const normalized = query.trim().toLowerCase();
+  const activity = items.filter(item => [item.label, item.asset, item.amount, item.recipient, item.network, item.status]
+    .some(value => value?.toLowerCase().includes(normalized)));
+  if (sort === "oldest") activity.sort((a,b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+  if (sort === "amount") activity.sort((a,b) => activityAmount(b) - activityAmount(a));
+  const recent = activity.slice(0, 5);
+  const days = Array.from({ length: period }, (_, index) => {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() - period + index + 1);
+    return date;
+  });
+  const periodItems = items.filter(item => (item.timestamp ?? 0) >= days[0].getTime());
+  const completed = periodItems.filter(item => item.status === "complete").length;
+  const terminal = periodItems.filter(item => item.status !== "pending").length;
+  const settled = terminal ? Math.round(completed / terminal * 100) + "%" : "—";
+  const volumes = days.map((day,i) => periodItems.reduce((sum,item) =>
+    item.asset === "USDC" && item.status === "complete" && item.timestamp &&
+      item.timestamp >= day.getTime() && (!days[i+1] || item.timestamp < days[i+1].getTime())
+      ? sum + activityAmount(item) : sum, 0));
+  const volume = volumes.reduce((sum,value) => sum + value, 0);
+  const name = profile.preferredName?.trim();
+  const hasFeed = canShowHistory && !loadError && (!activityLoading || items.length > 0);
   const refreshAll = () => {
     void Promise.all([refreshArcBalances(), refreshChains()]);
     refreshActivity();
   };
-
-  return (
-    <div className="h-full overflow-y-auto bg-[#F7F5FA] px-4 py-5 text-[#17131F] sm:px-6 lg:px-8">
-      <div className="mx-auto w-full max-w-[88rem]">
-        <header className="grid items-center gap-4 border-b border-[#211D32]/8 pb-5 lg:grid-cols-[1fr_minmax(16rem,28rem)]">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#E9E2FF] text-sm font-semibold uppercase text-[#5C35D6]">
-              {name.slice(0, 2)}
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight">Greetings, {name}</h1>
-              <p className="text-xs text-[#6F687C]">Your Coretta wallet overview</p>
-            </div>
-          </div>
-
-          <label className="relative hidden lg:block">
-            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#91899D]" />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search activity"
-              className="h-10 w-full rounded-full border border-transparent bg-[#ECE9EF] pl-11 pr-4 text-sm outline-none transition focus:border-[#7C4DFF]/30 focus:bg-white"
-            />
-          </label>
-
-        </header>
-
-        <div className="mt-6 grid gap-5 xl:grid-cols-[minmax(0,1.5fr)_24rem]">
-          <div className="min-w-0 space-y-5">
+  const [copyError, setCopyError] = useState(false);
+  async function copyWallet() {
+    if (!smartWalletAddress) return;
+    try {
+      await navigator.clipboard.writeText(smartWalletAddress);
+      setCopyError(false);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch { setCopyError(true); }
+  }
+  return <div className="dashboard-view h-full overflow-y-auto">
+    <div className="dash-frame">
+      <header className="dash-tools">
+        <label>
+          <Search size={17} aria-hidden />
+          <input type="search" aria-label="Search activity" placeholder="Search activity" value={query}
+            onChange={event => setQuery(event.target.value)} />
+        </label>
+        <div className="dash-profile">
+          <button type="button" aria-label="Refresh wallet balances" title="Refresh balances" onClick={refreshAll}>
+            <RefreshCw size={17} className={chainLoading || activityLoading ? "animate-spin" : ""}/>
+          </button>
+          <button type="button" aria-label="Open approvals" title="Approvals" onClick={() => onOpen("approvals")}>
+            <Bell size={18} />{unreadCount > 0 && <i />}
+          </button>
+          <button className="dash-avatar" type="button" onClick={() => identityConnected ? onOpen("account") : onConnect()}
+            title={identityConnected ? "Profile" : "Log in or connect"} aria-label={identityConnected ? "Profile" : "Log in or connect"}>
+            {photo ? <ProfilePhoto pixels={photo}/> : name ? name.slice(0,2).toUpperCase() : <UserRound size={19} />}
+          </button>
+        </div>
+      </header>
+      <div className="dash-sheet">
+        <div className="dash-primary">
+          <div className="dash-top">
             <section>
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-medium text-[#746D80]">Smart wallet balance</p>
-                  <h2 className="mt-1 text-xl font-semibold tracking-tight">Assets</h2>
+              <h1>Dashboard</h1>
+              <article className="smart-pass">
+                <svg className="pass-art" aria-hidden viewBox="0 0 320 200" preserveAspectRatio="none">
+                  <circle cx="304" cy="16" r="137" fill="#dcceff" opacity=".21"/>
+                  <circle cx="278" cy="218" r="137" fill="#bf92ff" opacity=".48"/>
+                  <path d="M70 222 Q170 -17 346 20 L362 237Z" fill="#5732ae" opacity=".28"/>
+                  {Array.from({length:28}, (_,i) => <path key={i} fill="none" stroke="white" opacity=".26" strokeWidth=".62"
+                    d={`M${105+i*4} 208 C ${255+i*2} ${143-i*5}, ${180+i*6} ${35+i*3}, 338 ${8+i*4}`} />)}
+                </svg>
+                <div className="pass-brand"><CRLogo size="sm" animate={false}/>Coretta
+                  <span>{smartWalletActive ? "Active" : smartWalletAddress ? "Preparing" : "Not connected"}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={refreshAll}
-                  className="rounded-full p-2 text-[#746D80] transition hover:bg-white hover:text-[#211D32]"
-                  aria-label="Refresh wallet balances"
-                >
-                  <RefreshCw className={`h-4 w-4 ${chainLoading ? "animate-spin" : ""}`} />
-                </button>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2">
-                <motion.article
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="relative min-h-48 overflow-hidden rounded-[1.6rem] bg-[#211D32] p-6 text-white shadow-[0_18px_45px_rgba(33,29,50,0.18)]"
-                >
-                  <div className="absolute -right-12 -top-16 h-48 w-48 rounded-full bg-[#7C4DFF]/35 blur-2xl" />
-                  <div className="relative flex h-full flex-col">
-                    <div className="flex items-start justify-between">
-                      <p className="text-xs text-white/60">{fullBalance ? "USDC across supported chains" : "Known USDC subtotal"}</p>
-                      <Image src="/tokens/usdc.svg" alt="USDC" width={32} height={32} className="h-8 w-8" />
-                    </div>
-                    <p className="mt-6 text-3xl font-semibold tracking-tight">
-                      {displayBalance(knownUsdc)}
-                    </p>
-                    <div className="mt-auto flex items-end justify-between pt-5">
-                      <div>
-                        <p className="text-[10px] uppercase tracking-[0.16em] text-white/45">Coretta smart wallet</p>
-                        <p className="mt-1 max-w-64 break-all font-mono text-xs leading-relaxed text-white/75">
-                          {smartWalletAddress ?? "Wallet not ready"}
-                        </p>
-                      </div>
-                      <span className="rounded-full bg-white/10 px-3 py-1 text-[10px] font-semibold">
-                        {smartWalletActive ? "Active" : "Preparing"}
-                      </span>
-                    </div>
-                  </div>
-                </motion.article>
-
-                <motion.article
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.06 }}
-                  className="relative min-h-48 overflow-hidden rounded-[1.6rem] border border-[#211D32]/8 bg-white p-6 shadow-[0_14px_35px_rgba(41,35,62,0.08)]"
-                >
-                  <div className="absolute -bottom-16 -right-10 h-40 w-40 rounded-full bg-[#DAD0FF]/70 blur-2xl" />
-                  <div className="relative flex h-full flex-col">
-                    <div className="flex items-start justify-between">
-                      <p className="text-xs text-[#746D80]">EURC on Arc</p>
-                      <Image src="/tokens/eurc.svg" alt="EURC" width={32} height={32} className="h-8 w-8" />
-                    </div>
-                    <p className="mt-6 text-3xl font-semibold tracking-tight text-[#211D32]">
-                      {displayBalance(eurc)}
-                    </p>
-                    <div className="mt-auto flex items-end justify-between pt-5">
-                      <div>
-                        <p className="text-[10px] uppercase tracking-[0.16em] text-[#8B8496]">Network</p>
-                        <p className="mt-1 text-xs font-medium text-[#514A5D]">Arc</p>
-                      </div>
-                      <span className="h-5 w-9 rounded-full bg-[#211D32] p-0.5">
-                        <span className="block h-4 w-4 translate-x-4 rounded-full bg-white" />
-                      </span>
-                    </div>
-                  </div>
-                </motion.article>
-              </div>
+                <div className="pass-title">{name ? name + "’s smart wallet" : "Coretta smart wallet"}</div>
+                {smartWalletAddress && !showAddress ? <span className="pass-copy">Address hidden</span> :
+                 smartWalletAddress ? <button className="pass-copy" onClick={copyWallet} title={smartWalletAddress} aria-label="Copy smart wallet address">
+                  <span>{copied ? "Address copied" : smartWalletAddress.slice(0,8) + " ···· " + smartWalletAddress.slice(-6)}</span>
+                  {copied ? <Check size={15}/> : <Copy size={15}/>}</button> :
+                  <button className="pass-copy" onClick={identityConnected ? () => onOpen("settings") : onConnect}>
+                    {identityConnected ? "Wallet not ready" : "Log in or connect"} <ArrowUpRight size={16}/>
+                  </button>}
+              </article>
+              {copyError && showAddress && smartWalletAddress && <p role="status" className="text-xs">
+                Copy failed. Select the address manually. <code className="select-all break-all">{smartWalletAddress}</code>
+              </p>}
             </section>
-
-            <section className="rounded-[1.6rem] border border-[#211D32]/8 bg-white p-5 shadow-[0_14px_35px_rgba(41,35,62,0.06)]">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs text-[#746D80]">Activity overview</p>
-                  <h2 className="mt-1 text-lg font-semibold">Recent payments</h2>
-                </div>
-                <div className="flex gap-2 text-[11px]">
-                  <span className="rounded-full bg-[#F0ECFF] px-3 py-1.5 text-[#603ADB]">{week.length} transfers</span>
-                  <span className="rounded-full bg-[#E9F8F1] px-3 py-1.5 text-[#17734D]">{settledRate}% settled</span>
-                  <span className="rounded-full bg-[#F4F1F6] px-3 py-1.5 text-[#5A5266]">{displayBalance(String(usdcVolume))} USDC</span>
-                </div>
-              </div>
-
-              <div className="mt-5 overflow-x-auto">
-                <div className="min-w-[36rem]">
-                  <div className="grid grid-cols-[minmax(0,1.5fr)_8rem_7rem_7rem] px-3 pb-2 text-[10px] font-medium uppercase tracking-[0.12em] text-[#9A93A3]">
-                    <span>Activity</span><span>Date</span><span>Status</span><span className="text-right">Amount</span>
-                  </div>
-                  <div className="space-y-2">
-                    {recent.map((item) => <DashboardActivityRow key={item.id} item={item} />)}
-                    {!recent.length && (
-                      <p className="rounded-2xl bg-[#F7F5FA] px-4 py-8 text-center text-sm text-[#81798C]">
-                        {activityLoading ? "Loading activity" : identityConnected ? "No matching activity yet" : "Sign in to view activity"}
-                      </p>
-                    )}
-                  </div>
-                </div>
+            <section className="dash-assets">
+              <h2>Assets</h2>
+              <div>
+                {[
+                  {token:"USDC", value:knownUsdc, label:fullBalance ? "All supported chains" : "Known USDC subtotal"},
+                  {token:"EURC", value:eurc, label:"EURC on Arc"},
+                ].map(asset => <article key={asset.token}>
+                  <Image src={"/tokens/" + asset.token.toLowerCase() + ".svg"} alt={asset.token} width={34} height={34}/>
+                  <div><span>{asset.label}</span><strong>{displayBalance(asset.value)}{asset.value != null && " " + asset.token}</strong></div>
+                </article>)}
               </div>
             </section>
           </div>
-
-          <aside className="min-w-0 rounded-[1.8rem] border border-[#211D32]/8 bg-white p-5 shadow-[0_18px_45px_rgba(41,35,62,0.08)] xl:sticky xl:top-5 xl:h-[calc(100dvh-6rem)]">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-xs text-[#746D80]">Statistics</p>
-                <h2 className="mt-1 text-lg font-semibold">Supported chains</h2>
-              </div>
-              <span className="rounded-full bg-[#F2EFF5] px-3 py-1 text-[10px] text-[#6F687C]">CCTP</span>
+          <section className="dash-payments">
+            <div className="dash-heading"><h2>Recent payments</h2>
+              <select aria-label="Sort recent payments" value={sort} onChange={event => setSort(event.target.value)}>
+                <option value="recent">Newest first</option><option value="oldest">Oldest first</option><option value="amount">By amount</option>
+              </select>
+              <button onClick={() => onOpen("activity")}>View all <ArrowUpRight size={14}/></button>
             </div>
-
-            <div className="mt-5 flex justify-center">
-              <motion.div
-                initial={{ opacity: 0, rotate: -75, scale: 0.75 }}
-                animate={{ opacity: 1, rotate: 0, scale: 1 }}
-                transition={{ type: "spring", stiffness: 90, damping: 14 }}
-                className="relative h-44 w-44 rounded-full"
-                style={{ background: ring }}
-              >
-                <div className="absolute inset-[1.15rem] flex flex-col items-center justify-center rounded-full bg-white shadow-inner">
-                  <p className="text-[10px] text-[#8A8295]">Added</p>
-                  <p className="mt-1 text-3xl font-semibold tracking-tight">{chains.length}</p>
-                  <p className="text-[10px] text-[#8A8295]">{readyCount} balances verified</p>
-                </div>
-              </motion.div>
+            {recent.map(item => <DashboardActivityRow key={item.id} item={item}/>)}
+            {!recent.length && <div className="payments-empty">
+              <span><ReceiptText size={23} strokeWidth={1.6}/></span>
+              <p>{activityLoading ? "Loading activity" : loadError ? "Activity unavailable" : !canShowHistory ? "Sign in to view activity" : normalized ? "No matching activity" : "No payments yet"}</p>
+              {!activityLoading && <button onClick={loadError ? refreshActivity : !canShowHistory ? onConnect : normalized ? () => setQuery("") : () => onOpen("chat")}>
+                {loadError ? "Try again" : !canShowHistory ? "Log in or connect" : normalized ? "Clear search" : "Ask Damian"} <ArrowUpRight size={14}/>
+              </button>}
+            </div>}
+          </section>
+          <a className="dash-markets" href="/intelligence" target="_blank" rel="noopener noreferrer">
+            <span><ChartNoAxesCombined size={21}/></span>
+            <div><strong>Coretta Markets</strong><small>Token prices, pools and alerts</small></div><ArrowUpRight size={18}/>
+          </a>
+        </div>
+        <aside className="dash-insights">
+          <section>
+            <div className="dash-heading">
+              <h2>USDC volume</h2>
+              <select aria-label="Activity period" value={period} onChange={e => setPeriod(Number(e.target.value))}>
+                <option value="7">7 days</option><option value="30">30 days</option>
+              </select>
             </div>
-
-            <div className="mt-5 max-h-[calc(100%-15rem)] space-y-2 overflow-y-auto pr-1">
-              {chains.map((chain, index) => {
-                const Icon = CHAIN_ICONS[chain.id] ?? NetworkArc;
-                const color = CHAIN_COLORS[chain.id] ?? "#9B93AA";
-                return (
-                  <motion.div
-                    key={chain.id}
-                    initial={{ opacity: 0, x: 10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: Math.min(index * 0.025, 0.35) }}
-                    className="flex items-center gap-3 rounded-2xl border border-transparent px-3 py-2.5 transition hover:border-[#211D32]/8 hover:bg-[#FAF9FB]"
-                  >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full" style={{ backgroundColor: `${color}18` }}>
-                      <Icon className="h-5 w-5" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-[#332D3F]">{balanceChainName(chain.label)}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-xs font-semibold text-[#332D3F]">{chain.balance === null ? "Unavailable" : `${displayBalance(chain.balance)} USDC`}</p>
-                      <span className="mt-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} />
-                    </div>
-                  </motion.div>
-                );
+            <p className="volume-total">{hasFeed ? displayBalance(String(volume)) : "—"} <span>USDC</span></p>
+            <p className="dash-note">Completed payments · Latest 50 records</p>
+            <VolumeChart key={period} days={days} values={volumes} ready={hasFeed}/>
+            <div className="dash-stats">
+              <div><strong>{hasFeed ? periodItems.length : "—"}</strong><span>Transfers</span></div>
+              <div><strong>{hasFeed ? settled : "—"}</strong><span>Settled</span></div>
+            </div>
+          </section>
+          <section className="dash-networks">
+            <div className="dash-heading">
+              <h2>Supported chains</h2><span>CCTP</span>
+            </div>
+            <div className="dash-coverage">
+              <div style={{background:ring}}><strong>{chains.length}</strong></div>
+              <p>{readyCount} of {chains.length} balances verified</p>
+            </div>
+            <div className="network-list" role="region" aria-label="USDC balances by chain" tabIndex={0}>
+              {chains.map(chain => {
+                const Icon = CHAIN_ICONS[chain.id];
+                const color = CHAIN_COLORS[chain.id] ?? "#947fc6";
+                const label = balanceChainName(chain.label);
+                return <div key={chain.id}>
+                  <span style={{backgroundColor:color + "16"}}>{Icon ? <Icon className="size-4"/> : label[0]}</span>
+                  <strong>{label}</strong><small>{chain.balance === null ? "Unavailable" : displayBalance(chain.balance) + " USDC"}</small>
+                </div>;
               })}
             </div>
-          </aside>
-        </div>
+          </section>
+        </aside>
       </div>
     </div>
-  );
+  </div>;
+}
+
+function VolumeChart({days, values, ready}: {days: Date[]; values: number[]; ready:boolean}) {
+  const [selected, select] = useState<number | null>(null);
+  const peak = Math.max(...values, 0.000001);
+  const points = values.map((value,i) => ({x: 6 + 268*i/(values.length-1), y: 97 - 86*value/peak}));
+  const curve = points.reduce((line,point,i) => {
+    if (i===0) return "M " + point.x + " " + point.y;
+    const prev = points[i-1];
+    const mid = (point.x + prev.x)/2;
+    return line + " C " + mid + " " + prev.y + " " + mid + " " + point.y + " " + point.x + " " + point.y;
+  }, "");
+  const dayLabel = (i:number) => days[i].toLocaleDateString(undefined, {day:"numeric",month:"short"});
+  return <div className="volume-chart">
+    <svg viewBox="0 0 280 108" preserveAspectRatio="none" aria-hidden>
+      <defs><linearGradient id="volume-fill" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#9567f4" stopOpacity=".32"/><stop offset="1" stopColor="#9567f4" stopOpacity="0"/></linearGradient></defs>
+      {[11,40,69,98].map(y=><path key={y} stroke="#ded8ef" strokeDasharray="3 3" d={"M0 " + y + " H280"}/>)}
+      {ready && <>
+        <path fill="url(#volume-fill)" d={curve + " V108 H6 Z"}/>
+        <path className="chart-line" pathLength={1} fill="none" stroke="#7856ce" strokeWidth={2.4} d={curve}/>
+        {selected !== null && <circle cx={points[selected].x} cy={points[selected].y} fill="#6548c7" stroke="white" strokeWidth="2" r={5}/>}
+      </>}
+    </svg>
+    {ready ? <div className="volume-targets" onMouseLeave={()=>select(null)}>
+      {values.map((value,i) => <button key={i} aria-label={dayLabel(i) + ", " + displayBalance(String(value)) + " USDC"}
+        onMouseEnter={()=>select(i)} onFocus={()=>select(i)} onClick={()=>select(i)} onBlur={()=>select(null)} />)}
+      {selected !== null && <output>{dayLabel(selected)} · {displayBalance(String(values[selected]))} USDC</output>}
+    </div> : <p>Activity unavailable</p>}
+    <div className="volume-axis">{[0,Math.floor(days.length/2),days.length-1].map(i=><span key={i}>{dayLabel(i)}</span>)}</div>
+  </div>;
 }
 
 function DashboardActivityRow({ item }: { item: ActivityItem }) {
@@ -426,7 +377,7 @@ function DashboardActivityRow({ item }: { item: ActivityItem }) {
   const statusClass = item.status === "complete" ? "bg-[#DDF5E8] text-[#17734D]" : item.status === "failed" ? "bg-[#FFE2E4] text-[#B32631]" : "bg-[#F2EFF5] text-[#716978]";
   const direction = /receive/i.test(item.label) ? "received" : "sent";
   return (
-    <div className="grid grid-cols-[minmax(0,1.5fr)_8rem_7rem_7rem] items-center rounded-2xl bg-[#F8F7F9] px-3 py-3 text-xs">
+    <div className="dash-transaction">
       <div className="flex min-w-0 items-center gap-3">
         <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${direction === "received" ? "bg-[#E7F7F0] text-[#17734D]" : "bg-[#EEE9FF] text-[#603ADB]"}`}>
           {direction === "received" ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}
@@ -440,7 +391,7 @@ function DashboardActivityRow({ item }: { item: ActivityItem }) {
       <span className={`inline-flex w-fit items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold ${statusClass}`}>
         <StatusIcon className="h-3 w-3" /> {item.status}
       </span>
-      <span className="truncate text-right font-semibold text-[#302A3B]">{item.amount ?? "0"} {item.asset ?? ""}</span>
+      <span className="text-right font-semibold text-[#302A3B] [overflow-wrap:anywhere]">{item.amount ?? "—"} {item.asset ?? ""}</span>
     </div>
   );
 }

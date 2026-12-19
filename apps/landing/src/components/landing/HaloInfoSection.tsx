@@ -69,7 +69,7 @@ export default function HaloInfoSection() {
               with CCTP
             </h3>
             <p className="text-base text-white/60">
-              Move USDC from Arc Testnet to supported EVM testnets with Circle CCTP.
+              Move USDC between supported EVM testnets with Circle CCTP.
             </p>
           </article>
 

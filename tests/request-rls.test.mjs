@@ -6,7 +6,7 @@ import { createRequestScopedClient, runDatabaseRequest, bindDatabaseUser, runDat
 import Fastify from "fastify";
 
 // Hard-coded isolated fixture database. Never uses the deployment environment.
-const admin = new PrismaClient({ datasources: { db: { url: "postgresql://coretta_test@127.0.0.1:55432/coretta_test?connection_limit=3" } }, log: [] });
+const admin = new PrismaClient({ datasources: { db: { url: "postgresql://coretta_test@127.0.0.1:45532/coretta_test?connection_limit=3" } }, log: [] });
 const db = createRequestScopedClient(admin);
 const asUser = (userId, callback) => runDatabaseRequest(() => { bindDatabaseUser(userId); return callback(); });
 
@@ -29,6 +29,9 @@ test("request RLS isolates six payment tables, raw queries, joins, writes and po
         transactionAuthorizationNonce: nonce, transferApproval: approval, userNotification: notification, transfer });
     }
     const models = Object.keys(records[0]).filter((name) => name !== "transfer");
+    const cachedQuery = runDatabaseMaintenance(() => db.$queryRaw);
+    const [restricted] = await asUser(ids[0], () => cachedQuery`SELECT current_user AS role`);
+    assert.equal(restricted.role, "coretta_request", "a cached method cannot retain maintenance privileges");
     await asUser(ids[0], async () => {
       const [role] = await db.$queryRawUnsafe("SELECT current_user AS name, row_security_active('public.\"BridgeOperation\"') AS enforced");
       assert.equal(role.name, "coretta_request"); assert.equal(role.enforced, true);

@@ -7,6 +7,8 @@
     "apps/web"
   ],
   "scripts": {
+    "demo:market": "node --import tsx scripts/market-demo.ts",
+    "test:intelligence": "node --require ./tests/tsx-preload.cjs ./node_modules/tsx/dist/cli.mjs --tsconfig apps/landing/tsconfig.json --test tests/intelligence.test.ts tests/damian-challenge.test.ts tests/wallet-startup.test.ts tests/token-chart.test.ts tests/payment-instructions.test.ts",
     "build": "npm run build -w @coretta/shared && npm run build -w @coretta/chain && npm run build -w @coretta/db && npm run build -w @coretta/api && npm run build -w @coretta/web && npm run build:landing",
     "build:landing": "npm install --prefix apps/landing --no-audit --no-fund --legacy-peer-deps && npm run build --prefix apps/landing",
     "typecheck": "npm run build -w @coretta/shared && npm run build -w @coretta/chain && npm run build -w @coretta/db && npm run build -w @coretta/api && npm run build -w @coretta/web",
@@ -30,7 +32,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@circle-fin/developer-controlled-wallets": "10.8.0",
+    "@circle-fin/developer-controlled-wallets": "10.8.1",
     "@prisma/client": "6.12.0",
     "rpc-websockets": "9.3.10"
   },

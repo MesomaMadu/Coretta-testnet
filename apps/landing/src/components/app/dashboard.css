@@ -1,0 +1,124 @@
+.dashboard-view {container-type:inline-size;scrollbar-width:thin;scrollbar-color:#d0c7e4 transparent}
+.dash-frame {max-width:1510px;margin:auto;--pad:clamp(22px,2.4cqw,38px);font-size:14px}
+.dash-tools,.dash-tools label,.dash-profile,.dash-profile button,.dash-heading,.dash-heading button,.pass-brand,.pass-copy,.dash-markets,.network-list>div,.dash-coverage,.payments-empty button {display:flex;align-items:center}
+.dash-tools {min-height:54px;justify-content:space-between;padding:0 16px 12px 0;gap:12px}
+.dash-tools label {width:min(36%,380px);gap:10px;background:#ffffffbd;color:var(--dim);padding:0 16px;border-radius:14px;min-height:42px;transition:box-shadow .5s}
+.dash-tools input {flex:1;min-width:0;outline:none;font-size:13px}
+.dash-tools label:focus-within {box-shadow:0 0 0 3px #8f67e92a;background:white}
+.dash-profile {gap:8px}
+.dash-profile button {position:relative;justify-content:center;width:39px;height:39px;border-radius:50%;color:#51476b}
+.dash-profile button i {position:absolute;top:8px;right:9px;width:8px;height:8px;background:#8555f3;border:1px solid white;border-radius:50%}
+.dash-profile .dash-avatar {background:#d7cbf9;color:#503896;font-weight:650;border:2px solid white}
+.dash-sheet {display:grid;grid-template-columns:minmax(0,1fr) clamp(292px,29cqw,410px);gap:var(--pad);padding:16px 16px 16px var(--pad);min-height:calc(100dvh - 86px);background:#fff;border-radius:30px}
+.dash-primary,.dash-top>section,.dash-assets article,.dash-insights,.dash-assets article div {min-width:0}
+.dash-primary {display:flex;flex-direction:column;gap:clamp(22px,3.6vh,38px);padding:14px 0}
+.dash-sheet :is(h1,h2) {font-weight:620;line-height:1.3;letter-spacing:-.035em;font-size:clamp(17px,1.65cqw,22px);margin:0;color:#292342}
+.dash-top {display:grid;grid-template-columns:minmax(235px,1fr) minmax(232px,1fr);gap:clamp(16px,2cqw,32px)}
+.dash-top>section {display:flex;flex-direction:column;gap:17px}
+.smart-pass,.dash-assets>div {min-height:clamp(160px,15.8cqw,212px)}
+.smart-pass {position:relative;isolation:isolate;display:flex;flex-direction:column;overflow:hidden;border-radius:22px;padding:clamp(15px,1.6cqw,22px);background:linear-gradient(130deg,#6945c2 3%,#7755d0 40%,#af80ef 95%);color:white;box-shadow:0 11px 22px -14px #7141cc99}
+.pass-art {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.pass-brand {gap:6px;font-size:16px;font-weight:600;letter-spacing:-.04em}
+.pass-brand span {margin-left:auto;background:#3217634d;border:1px solid #ffffff38;border-radius:30px;padding:4px 8px;font-size:10px;letter-spacing:0;font-weight:500}
+.pass-title {margin-top:auto;padding-top:20px;font-size:12px;color:#f3efff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pass-copy {width:fit-content;gap:10px;margin-top:4px;font-size:14px;font-weight:550}
+.pass-copy span {font-family:ui-monospace,monospace;font-size:12px}
+.dash-markets>span,.payments-empty>span,.network-list>div>span {display:grid;place-items:center;flex:none}
+.dash-assets>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dash-assets article {display:flex;flex-direction:column;align-items:start;justify-content:space-between;gap:20px;padding:clamp(12px,1.4cqw,20px);background:#f1edfc;border-radius:20px}
+.dash-assets article:nth-child(2) {background:#f3f4fd}
+.dash-assets img {width:32px;height:32px}
+.dash-assets span,.dash-note,.dash-stats span,.dash-markets small,.dash-coverage p {font-size:12px;color:var(--dim)}
+.dash-assets strong {display:block;font-size:clamp(14px,1.45cqw,20px);font-weight:600;letter-spacing:-.03em;overflow-wrap:anywhere}
+.dash-heading {gap:12px;flex-wrap:wrap}
+.dash-heading h2 {margin-right:auto}
+.dash-heading select {color:#564d6b;border:1px solid #e7e1f1;padding:7px 9px;background:white;border-radius:10px;font-size:12px}
+.dash-heading button,.payments-empty button {color:var(--violet);font-size:12px;gap:4px;font-weight:550}
+.dash-payments {flex:1;display:flex;flex-direction:column}
+.dash-payments .dash-heading {margin-bottom:12px}
+.dash-transaction {display:grid;grid-template-columns:minmax(0,1fr) minmax(62px,.52fr) 80px minmax(72px,.63fr);align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:12px 0;font-size:12px}
+.payments-empty {display:grid;gap:8px;place-items:center;align-content:center;flex:1;min-height:150px;background:#fbfafe;border-radius:20px;color:#645979;font-size:13px}
+.payments-empty>span {width:42px;height:42px;border-radius:15px;color:#896ccb;background:#eee9fc}
+.dash-markets {gap:14px;border-radius:19px;background:#f0ecfc;padding:16px;color:#473073}
+.dash-markets>span {width:38px;height:38px;border-radius:13px;background:white;color:var(--violet)}
+.dash-markets strong {display:block;font-weight:600}
+.dash-markets>svg {margin-left:auto}
+.dash-insights {background:#f5f2fc;border-radius:23px;padding:clamp(17px,1.7cqw,26px);display:flex;flex-direction:column;gap:23px}
+.dash-insights .dash-heading {gap:6px}
+.dash-insights h2 {font-size:16px}
+.dash-insights .dash-heading select {background:transparent;border-color:#dbd4ec;padding:5px 6px}
+.volume-total {margin:10px 0 3px;font-size:28px;line-height:1.22;font-weight:620;letter-spacing:-.045em;overflow-wrap:anywhere}
+.volume-total span {font-size:13px;letter-spacing:0;color:var(--dim)}
+.dash-note {font-size:11px}
+.volume-chart {margin:15px 0;position:relative}
+.volume-chart svg {width:100%;height:clamp(98px,13vh,156px)}
+.volume-axis,.dash-stats {display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:5px}
+.volume-chart>p,.volume-targets {position:absolute;inset:0 0 22px;display:flex}
+.volume-chart>p {align-items:center;justify-content:center;color:var(--dim);font-size:12px}
+.volume-targets button {flex:1}
+.volume-targets output {pointer-events:none;position:absolute;top:0;inset-inline-start:0;padding:4px 9px;background:#48356a;color:white;font-size:11px;border-radius:8px}
+.chart-line {stroke-dasharray:1;animation:volume-line 1.2s var(--glide) both}
+@keyframes volume-line {from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+.dash-stats {padding:13px;background:#ebe5fa;border-radius:16px;text-align:center}
+.dash-stats div {flex:1}
+.dash-stats div + div {border-left:1px solid #d8cfed}
+.dash-stats strong {display:block;font-size:17px;color:#393051}
+.dash-networks {display:flex;flex-direction:column;gap:12px;flex:1}
+.dash-heading>span {font-size:10px;letter-spacing:.06em;color:#685588;font-weight:600}
+.dash-coverage {gap:12px}
+.dash-coverage>div {display:grid;place-items:center;width:54px;height:54px;flex:none;border-radius:50%}
+.dash-coverage strong {display:grid;place-items:center;background:#f5f2fc;border-radius:50%;width:43px;height:43px;font-size:17px}
+.network-list {overflow-y:auto;scrollbar-width:thin;scrollbar-color:#d4cbea transparent;height:210px;flex:auto}
+.network-list>div {gap:8px;min-height:44px;padding:5px 4px;font-size:12px;border-bottom:1px solid #eae5f7}
+.network-list small {margin-left:auto;color:#675e7b;text-align:right;font-size:11px;overflow-wrap:anywhere}
+.network-list strong {font-weight:550}
+.network-list>div>span {width:28px;height:28px;border-radius:50%}
+@media(hover:hover) {
+ .dash-profile button:hover {background:white}
+ .dash-markets:hover {translate:0 -3px;box-shadow:0 10px 23px -10px #7255b245}
+}
+@container (max-width:900px) {
+ .dash-sheet {grid-template-columns:1fr;padding:22px;min-height:0}
+ .dash-primary {padding:0}
+ .dash-insights {display:grid;grid-template-columns:1fr 1fr;align-items:start}
+ .dash-tools label {width:56%}
+}
+@container (max-width:610px) {
+ .dash-sheet {padding:20px 16px;border-radius:22px;gap:20px;grid-template-columns:minmax(0,1fr)}
+ .dash-top,.dash-insights {grid-template-columns:minmax(0,1fr)}
+ .dash-top {gap:22px}
+ .dash-assets>div {min-height:0}
+ .dash-top>section {gap:12px}
+ .dash-primary {gap:22px}
+ .dash-assets article {display:block;padding:12px}
+ .dash-assets img {width:26px;height:26px;margin-bottom:10px}
+ .dash-assets>div {gap:9px;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dash-heading {gap:8px}
+ .dash-payments .dash-heading h2 {width:100%}
+ .dash-transaction {grid-template-columns:1fr auto;gap:6px}
+ .dash-transaction>span:nth-child(2) {grid-row:2;grid-column:1;padding-left:48px}
+ .dash-transaction>span:nth-child(3) {grid-row:2;grid-column:2;justify-self:end}
+ .dash-transaction>span:last-child {max-width:115px}
+ .dash-tools {padding:0 0 12px}
+ .dash-profile {gap:1px}
+ .dash-profile button {height:34px;width:34px}
+ .dash-tools label {padding:0 10px;gap:6px;flex:1;min-width:0}
+ .dash-tools input {font-size:16px}
+}
+@media(max-height:840px) {
+ @container (min-width:901px) {
+  .dash-insights {gap:16px;padding:16px}
+  .volume-chart {margin-block:10px}
+  .volume-chart svg {height:clamp(76px,11vh,95px)}
+  .dash-stats {padding:9px}
+  .dash-networks {gap:9px}
+  .network-list {height:clamp(112px,calc(100dvh - 575px),210px)}
+ }
+}
+@media(max-width:767px) {.dash-frame {padding:12px 10px}}
+@media(prefers-reduced-motion:no-preference) {
+ .dash-primary>*,.dash-insights {animation:workspace-in .74s var(--glide) backwards}
+ .dash-assets {animation-delay:65ms}
+ .dash-payments,.dash-insights {animation-delay:110ms}
+ .dash-markets {animation-delay:155ms}
+}

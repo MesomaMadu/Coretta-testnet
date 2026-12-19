@@ -1,6 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { registerPaymentControls } from "./payment-controls.js";
 import { registerNetworkSend } from "./network-send.js";
+import { registerEarn } from "./earn.js";
+import { registerAccount } from "./account.js";
+import { marketSnapshot } from "../services/remittance-market.js";
+import { chartRequest, tokenChart, priceRequest, tokenPrice } from "../services/token-chart.js";
 import { lookupEmailRecipient, limitRecipientLookup } from "../services/recipient-resolution.js";
 import { assertGuardActive, reservePayments, runGuardedPayment } from "../services/payment-guard.js";
 import { UNKNOWN_EXECUTION_MESSAGE, unknownExecution } from "../lib/execution-outcome.js";
@@ -95,7 +99,7 @@ import {
 import {
   authenticatePrivyEmail,
   inspectPrivyEmailAccount,
-  isPrivyConnectivityError,
+  privyFailure,
   isPrivyConfigured,
 } from "../services/privy.js";
 import {
@@ -317,6 +321,28 @@ async function readWithinDeadline<T>(
 export async function registerRoutes(app: FastifyInstance) {
   app.addHook("onRequest", (_req, _reply, done) => runDatabaseRequest(done));
   app.get("/health", async () => ({ ok: true, service: "coretta-api" }));
+  app.post("/v1/market/price", { bodyLimit: 512 }, async (req, reply) => {
+    const query = priceRequest.safeParse(req.body);
+    if (!query.success) return reply.code(400).send({ code: "INVALID_PRICE_QUERY" });
+    try { return await tokenPrice(query.data); }
+    catch (error) {
+      const limited = error instanceof Error && error.message === "CHART_LIMIT";
+      return reply.code(limited ? 429 : 503).send({ code: limited ? "PRICE_LIMIT" : "PRICE_UNAVAILABLE" });
+    }
+  });
+  app.post("/v1/market/chart", { bodyLimit: 512 }, async (req, reply) => {
+    const query = chartRequest.safeParse(req.body);
+    if (!query.success) return reply.code(400).send({ code: "INVALID_CHART_QUERY" });
+    try { return await tokenChart(query.data); }
+    catch (error) {
+      const limited = error instanceof Error && error.message === "CHART_LIMIT";
+      return reply.code(limited ? 429 : 503).send({ code: limited ? "CHART_LIMIT" : "CHART_UNAVAILABLE" });
+    }
+  });
+  app.get("/v1/market/solana", async (_req, reply) => {
+    reply.header("Cache-Control", "public, max-age=15");
+    return marketSnapshot();
+  });
 
   app.get("/health/database", async (_req, reply) => {
     try {
@@ -391,24 +417,9 @@ export async function registerRoutes(app: FastifyInstance) {
         await retryDatabaseOperation(() => inspectPrivyEmailAccount(accessToken)),
       );
     } catch (error) {
-      const code = error instanceof Error ? error.message : "PRIVY_AUTH_FAILED";
-      log.error("auth", "Privy onboarding status check failed", { message: code });
-      if (/P1001|P1002|database server|connection pool|timed out fetching/i.test(code)) {
-        return reply.code(503).send({
-          code: "DATABASE_UNAVAILABLE",
-          message: "Coretta could not check this email account. Please retry.",
-        });
-      }
-      if (isPrivyConnectivityError(error)) {
-        return reply.code(503).send({
-          code: "PRIVY_UNAVAILABLE",
-          message: "Coretta could not reach Privy to verify this login session.",
-        });
-      }
-      return reply.code(401).send({
-        code: code === "PRIVY_EMAIL_REQUIRED" ? code : "PRIVY_AUTH_FAILED",
-        message: "Privy could not verify this login session.",
-      });
+      const { status, code, message } = privyFailure(error);
+      log.error("auth", "Privy account check failed", { code, requestId: req.id });
+      return reply.code(status).send({ code, message });
     }
   });
 
@@ -459,7 +470,8 @@ export async function registerRoutes(app: FastifyInstance) {
     }
 
     try {
-      const result = await authenticatePrivyEmail(accessToken, existingUser?.id);
+      const result = await authenticatePrivyEmail(accessToken, linkToWallet ? existingUser?.id : undefined);
+      bindDatabaseUser(result.user.id);
       const wallet = result.user.wallets[0];
       const metrics = await getUserUsageMetrics(result.user.id);
       return reply.send({
@@ -479,31 +491,12 @@ export async function registerRoutes(app: FastifyInstance) {
       });
     } catch (error) {
       const errorCode = error instanceof Error ? error.message : "PRIVY_AUTH_FAILED";
-      log.error("auth", "Privy authentication exchange failed", {
-        message: errorCode,
-      });
+      const failure = privyFailure(error);
+      log.error("auth", "Privy exchange failed", { code: failure.code, requestId: req.id });
       if (errorCode === "EMAIL_ALREADY_LINKED") {
         return reply.code(409).send({
           code: errorCode,
           message: "This verified email is already linked to another Coretta account.",
-        });
-      }
-      if (errorCode === "PRIVY_EMAIL_REQUIRED") {
-        return reply.code(422).send({
-          code: errorCode,
-          message: "The Privy account does not contain a verified email.",
-        });
-      }
-      if (/P1001|P1002|database server|connection pool|timed out fetching/i.test(errorCode)) {
-        return reply.code(503).send({
-          code: "DATABASE_UNAVAILABLE",
-          message: "Coretta could not save the verified email. Please retry.",
-        });
-      }
-      if (isPrivyConnectivityError(error)) {
-        return reply.code(503).send({
-          code: "PRIVY_UNAVAILABLE",
-          message: "Coretta could not reach Privy to verify this login session.",
         });
       }
       if (/Circle|wallet set|entity secret|createWallet/i.test(errorCode)) {
@@ -512,10 +505,7 @@ export async function registerRoutes(app: FastifyInstance) {
           message: "The email was verified, but the smart wallet could not be prepared.",
         });
       }
-      return reply.code(401).send({
-        code: "PRIVY_AUTH_FAILED",
-        message: "Privy could not verify this login session.",
-      });
+      return reply.code(failure.status).send({ code: failure.code, message: failure.message });
     }
   });
 
@@ -751,6 +741,8 @@ export async function registerRoutes(app: FastifyInstance) {
 
   app.addHook("preHandler", async (req, reply) => {
     if (
+      (req.method === "GET" && req.url === "/v1/market/solana") ||
+      (req.method === "POST" && (req.url === "/v1/market/chart" || req.url === "/v1/market/price")) ||
       req.url.startsWith("/health") ||
       req.url.startsWith("/v1/auth/") ||
       req.url.startsWith("/v1/presence/") ||
@@ -788,6 +780,8 @@ export async function registerRoutes(app: FastifyInstance) {
   });
   await registerPaymentControls(app);
   await registerNetworkSend(app);
+  await registerEarn(app);
+  registerAccount(app);
 
   app.get("/v1/me", async (req) => {
     const user = req.user!;
@@ -3609,6 +3603,7 @@ export async function registerRoutes(app: FastifyInstance) {
       userMessage: body.message,
       preferredName: user.preferredName,
       personalizationEnabled: preferences.personalizationEnabled !== "false",
+      memoryEnabled: preferences.memoryEnabled !== "false",
     });
     return { available: Boolean(response), reply: response };
   });
@@ -3865,8 +3860,8 @@ export async function registerRoutes(app: FastifyInstance) {
         period: z.enum(HISTORY_PERIODS).optional(),
         timezoneOffsetMinutes: z.number().int().min(-840).max(840).default(0),
       })
-      .refine((value) => Boolean(value.label || value.address), {
-        message: "A saved label or address is required.",
+      .refine((value) => Boolean(value.label || value.address || value.period), {
+        message: "A recipient or reporting period is required.",
       })
       .parse(req.body);
     const actor = await getOrCreateActorForUser(user.id);
@@ -3896,7 +3891,7 @@ export async function registerRoutes(app: FastifyInstance) {
     const periodRange = resolveHistoryPeriod(body.period, body.timezoneOffsetMinutes);
     const totals = await sumSettledTransfersTo({
       userId: user.id,
-      addresses,
+      addresses: body.address || body.label ? addresses : undefined,
       since: body.since ? new Date(body.since) : periodRange.since,
       until: body.until ? new Date(body.until) : periodRange.until,
     });

@@ -6,14 +6,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  ...(process.platform === "win32" ? {
+    experimental: { cpus: 1, webpackMemoryOptimizations: true, webpackBuildWorker: true },
+  } : {}),
   outputFileTracingRoot: path.join(__dirname, "../.."),
   transpilePackages: ["@coretta/shared"],
   webpack: (config, { dev }) => {
-    // Webpack's filesystem cache cannot snapshot this linked monorepo reliably
-    // on Windows. Keep caching enabled in memory locally, and preserve Next's
-    // normal filesystem cache on Linux production builders such as Vercel.
-    if (process.platform === "win32" && config.cache && !dev) {
-      config.cache = Object.freeze({ type: "memory" });
+    if (process.platform === "win32") {
+      config.parallelism = 4;
+      // Avoid retaining full compilation graphs on smaller Windows hosts.
+      config.cache = dev ? { type: "memory", maxGenerations: 1 } : false;
     }
     config.resolve.extensionAlias = {
       ...(config.resolve.extensionAlias ?? {}),
@@ -49,8 +51,8 @@ const nextConfig = {
       // A malformed API URL will still fail requests, but should not break the build.
     }
     const connectSrc = isDev
-      ? `'self' ws://localhost:* wss://localhost:* http://localhost:* https://localhost:* ${apiOrigin} https://rpc.testnet.arc.network https://auth.privy.io https://*.privy.io wss://*.privy.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://public.pimlico.io`
-      : `'self' ${apiOrigin} https://rpc.testnet.arc.network https://auth.privy.io https://*.privy.io wss://*.privy.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://public.pimlico.io`;
+      ? `'self' ws://localhost:* wss://localhost:* http://localhost:* https://localhost:* ${apiOrigin} https://rpc.testnet.arc.io https://auth.privy.io https://*.privy.io wss://*.privy.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://public.pimlico.io`
+      : `'self' ${apiOrigin} https://rpc.testnet.arc.io https://auth.privy.io https://*.privy.io wss://*.privy.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://public.pimlico.io`;
 
     return [
       {
@@ -72,7 +74,8 @@ const nextConfig = {
               "img-src 'self' data: blob: https:",
               "frame-src 'self' https://auth.privy.io https://*.privy.io",
               "media-src 'self' blob: https://d8j0ntlcm91z4.cloudfront.net https://*.cloudfront.net",
-              `connect-src ${connectSrc}`,
+              // Reown AppKit checks project limits and loads the wallet directory here.
+              `connect-src ${connectSrc} https://api.web3modal.org`,
               "frame-ancestors 'none'",
             ].join("; "),
           },

@@ -26,6 +26,9 @@ export const CCTP_EVM_TESTNET_DESTINATIONS = [
   { id: "Unichain_Sepolia", label: "Unichain Sepolia", aliases: ["unichain", "unichain sepolia"] },
   { id: "World_Chain_Sepolia", label: "World Chain Sepolia", aliases: ["world chain", "world chain sepolia", "worldchain"] },
   { id: "XDC_Apothem", label: "XDC Apothem", aliases: ["xdc", "xdc apothem", "apothem"] },
+  { id: "Cronos_Testnet", label: "Cronos Testnet", aliases: ["cronos", "cronos testnet"] },
+  { id: "Plasma_Testnet", label: "Plasma Testnet", aliases: ["plasma", "plasma testnet"] },
+  { id: "X_Layer_Testnet", label: "X Layer Testnet", aliases: ["x layer", "xlayer", "x layer testnet"] },
 ] as const;
 
 export type CctpEvmTestnetDestination =

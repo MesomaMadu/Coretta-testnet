@@ -22,4 +22,5 @@ jobs:
         env:
           CIRCLE_API_KEY: 'TEST_API_KEY:fixture:offline'
           CIRCLE_ENTITY_SECRET: '0000000000000000000000000000000000000000000000000000000000000000'
+      - run: npm run test:intelligence
       - run: npm run build --prefix apps/landing

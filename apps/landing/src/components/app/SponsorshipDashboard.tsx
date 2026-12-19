@@ -1,5 +1,7 @@
 "use client";
 
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
+
 import { useCallback, useEffect, useState } from "react";
 import { useAccount } from "wagmi";
 import { motion } from "framer-motion";
@@ -62,6 +64,7 @@ export default function SponsorshipDashboard() {
     identityConnected,
   } = useWalletSession();
   const [metrics, setMetrics] = useState<UserUsageMetrics | null>(null);
+  const [showUsage] = useDisplayPreference("usage");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
@@ -289,12 +292,12 @@ export default function SponsorshipDashboard() {
         </motion.div>
 
         <motion.div variants={fadeUpItem} className="grid gap-4 sm:grid-cols-2">
-          <QuotaCard
+          {showUsage && <QuotaCard
             icon={Zap}
             title="Legacy remittance quota"
             current={metrics.sponsoredTxCount}
             limit={metrics.sponsoredTxLimit}
-          />
+          />}
           <QuotaCard
             icon={Shield}
             title="OTP Requests"
@@ -307,12 +310,12 @@ export default function SponsorshipDashboard() {
             current={metrics.aiRequestCount}
             limit={metrics.aiRequestLimit}
           />
-          <QuotaCard
+          {showUsage && <QuotaCard
             icon={Sparkles}
             title="Swap Requests"
             current={metrics.swapRequestCount}
             limit={metrics.swapRequestLimit}
-          />
+          />}
           <QuotaCard
             icon={Mic}
             title="Voice Requests"

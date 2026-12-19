@@ -1,4 +1,4 @@
-import type { NetworkMetadata, RouteEstimate } from "@coretta/shared";
+import { ARC_TESTNET_RPC, type NetworkMetadata, type RouteEstimate } from "@coretta/shared";
 
 export const SUPPORTED_NETWORKS: Record<string, NetworkMetadata> = {
   arc_testnet: {
@@ -7,7 +7,7 @@ export const SUPPORTED_NETWORKS: Record<string, NetworkMetadata> = {
     chainId: 5042002,
     isArc: true,
     supported: true,
-    rpcUrl: process.env.ARC_TESTNET_RPC_URL ?? "https://rpc.testnet.arc.network",
+    rpcUrl: ARC_TESTNET_RPC,
     explorerUrl: "https://testnet.arcscan.app",
     hasDeterministicFinality: true,
     hasSponsorship: true,

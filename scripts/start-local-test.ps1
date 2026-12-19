@@ -6,14 +6,14 @@ $pgDataPath = Join-Path $runtimePath 'pgdata'
 $nodePath = (Get-Command node -ErrorAction Stop).Source
 
 if (!(Test-Path -LiteralPath $pgDataPath)) { throw 'The isolated PostgreSQL data directory has not been initialized.' }
-& (Join-Path $pgBinPath 'pg_isready.exe') -h 127.0.0.1 -p 55432 -q
+& (Join-Path $pgBinPath 'pg_isready.exe') -h 127.0.0.1 -p 45532 -q
 if ($LASTEXITCODE -ne 0) {
-  & (Join-Path $pgBinPath 'pg_ctl.exe') -D $pgDataPath -l (Join-Path $runtimePath 'postgres.log') -o '-h 127.0.0.1 -p 55432' -w start
+  & (Join-Path $pgBinPath 'pg_ctl.exe') -D $pgDataPath -l (Join-Path $runtimePath 'postgres.log') -o '-h 127.0.0.1 -p 45532' -w start
   if ($LASTEXITCODE -ne 0) { throw 'Could not start the isolated PostgreSQL server.' }
 }
 
 # These process-local overrides prevent .env from selecting remote Supabase.
-$env:DATABASE_URL = 'postgresql://coretta_test@127.0.0.1:55432/coretta_test'
+$env:DATABASE_URL = 'postgresql://coretta_test@127.0.0.1:45532/coretta_test'
 $env:DIRECT_URL = $env:DATABASE_URL
 $env:DEV_MODE = 'true'
 $env:NODE_ENV = 'development'
@@ -36,5 +36,5 @@ if (!(Test-Path -LiteralPath (Join-Path $repoPath 'apps/api/dist/index.js'))) { 
 
 $apiProcess = Start-Process -FilePath $nodePath -ArgumentList 'dist/index.js' -WorkingDirectory (Join-Path $repoPath 'apps/api') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runtimePath 'api.stdout.log') -RedirectStandardError (Join-Path $runtimePath 'api.stderr.log')
 $landingProcess = Start-Process -FilePath $nodePath -ArgumentList 'node_modules/next/dist/bin/next','dev','--webpack','-H','127.0.0.1','-p','3000' -WorkingDirectory (Join-Path $repoPath 'apps/landing') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runtimePath 'landing.stdout.log') -RedirectStandardError (Join-Path $runtimePath 'landing.stderr.log')
-Write-Output "API PID $($apiProcess.Id), landing PID $($landingProcess.Id). Database 127.0.0.1:55432/coretta_test."
+Write-Output "API PID $($apiProcess.Id), landing PID $($landingProcess.Id). Database 127.0.0.1:45532/coretta_test."
 Write-Output 'Open http://localhost:3000 and http://localhost:3000/app. Nothing was deployed.'

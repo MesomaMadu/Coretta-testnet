@@ -81,6 +81,7 @@ export interface AgentMessage {
   timestamp: number;
   delivery?: "sending" | "sent" | "failed";
   kind?: "text" | "receipt_offer" | "approval_offer";
+  marketChart?: {token:string; days:1|7|30|90; id?:string};
   receiptTxId?: string;
   approvalId?: string;
   approvalStatus?: "pending" | "accepted" | "rejected";

@@ -3,6 +3,7 @@
 import { ArrowDown, Check, Shield, X } from "lucide-react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
 import type { TransactionPreview } from "@/lib/agent/types";
 import type { AgentPhase } from "@/lib/agent/types";
 
@@ -33,6 +34,7 @@ export default function TransactionPreviewCard({
 }: Props) {
   const locked = phase === "preview" || phase === "awaiting_signature";
   const reduceMotion = useReducedMotion();
+  const [showRoutes] = useDisplayPreference("routes");
   const paymentAsset =
     preview.action === "swapAndSend" || preview.action === "swapAndBridge"
       ? preview.receiveAsset
@@ -89,7 +91,7 @@ export default function TransactionPreviewCard({
                 : "Send"
           }
         />
-        <div className="rounded-xl border border-black/10 bg-[#F7F7F7] p-3">
+        {showRoutes && <div className="rounded-xl border border-black/10 bg-[#F7F7F7] p-3">
           <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-black/40">
             Execution plan
           </p>
@@ -107,7 +109,7 @@ export default function TransactionPreviewCard({
               </li>
             ))}
           </ol>
-        </div>
+        </div>}
         {preview.batch && preview.batch.length > 1 ? (
           <>
             <Row

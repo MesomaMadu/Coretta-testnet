@@ -1,6 +1,8 @@
 "use client";
 
 import { cn } from "@/lib/utils";
+import { chartCaption, parseChart } from "@/lib/agent/token-chart";
+import TokenChart from "./TokenChart";
 import type { AgentMessage } from "@/lib/agent/types";
 import { motion, useReducedMotion } from "framer-motion";
 import { Check, ReceiptText, X } from "lucide-react";
@@ -18,22 +20,25 @@ function renderMessage(content: string) {
 
 export default function ChatBubble({
   message,
+  previous,
   grouped = false,
   onViewReceipt,
   onApprovalDecision,
 }: {
   message: AgentMessage;
+  previous?: AgentMessage;
   grouped?: boolean;
   onViewReceipt?: (transactionId: string) => void;
   onApprovalDecision?: (approvalId: string, decision: "accept" | "reject") => void;
 }) {
   const isUser = message.role === "user";
+  const chart = message.role === "assistant" && previous?.role === "user" ? parseChart(previous.content) : null;
   const reduceMotion = useReducedMotion();
   return (
     <motion.div
       initial={reduceMotion ? false : { opacity: 0, y: 8, scale: 0.99 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: reduceMotion ? 0 : 0.18 }}
+      transition={{ duration: reduceMotion ? 0 : 0.54, ease: [0.22, 1, 0.36, 1] }}
       className={cn("flex flex-col", grouped ? "mt-1" : "mt-3", isUser ? "items-end" : "items-start")}
     >
       <div
@@ -44,6 +49,9 @@ export default function ChatBubble({
       >
         {renderMessage(message.content)}
       </div>
+      {message.marketChart && <TokenChart query={message.marketChart} />}
+      {chart && typeof chart !== "string" && chartCaption(chart) === message.content &&
+        <TokenChart query={chart} />}
       {message.kind === "receipt_offer" && message.receiptTxId && onViewReceipt && (
         <button
           type="button"

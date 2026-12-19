@@ -28,7 +28,7 @@ export function createRequestScopedClient(base: PrismaClient): PrismaClient {
   const modelProxies = new Map<string, object>();
   async function scoped<T>(callback: (tx: Prisma.TransactionClient) => Promise<T>, options?: object): Promise<T> {
     const scope = scopes.getStore();
-    if (scope?.maintenance) return base.$transaction(callback, options);
+    if (scope?.maintenance) return base.$transaction(callback, { maxWait: 10_000, timeout: 20_000, ...options });
     // Copy before waiting for a pooled connection. Context never comes from a
     // request body, query string, or arbitrary SQL identifier.
     const userId = scope?.userId ?? "";
@@ -63,6 +63,12 @@ export function createRequestScopedClient(base: PrismaClient): PrismaClient {
         return modelProxies.get(property);
       }
       if (["$queryRaw", "$queryRawUnsafe", "$executeRaw", "$executeRawUnsafe"].includes(String(property))) {
+        // Like single model calls, a tagged maintenance statement already runs
+        // atomically. Check the scope at invocation, never when caching a method.
+        if (property === "$queryRaw") return (...args: unknown[]) => {
+          if (scopes.getStore()?.maintenance) return Reflect.apply(target.$queryRaw, target, args);
+          return scoped(async (tx) => Reflect.apply(tx.$queryRaw, tx, args));
+        };
         return (...args: unknown[]) => scoped(async (tx) => Reflect.apply(Reflect.get(tx, property), tx, args));
       }
       if (property === "$extends" || property === "$use") throw new Error("DATABASE_CLIENT_EXTENSION_DISABLED");

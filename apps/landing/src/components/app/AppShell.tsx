@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { MotionConfig, useReducedMotion } from "framer-motion";
+import { smoothEaseOut } from "@/lib/motion";
+import "./workspace.css";
 import { usePrivy } from "@privy-io/react-auth";
 import { useRouter } from "next/navigation";
 import { useAccount } from "wagmi";
 import AppSidebar from "./AppSidebar";
+import AccountPanel from "./AccountPanel";
+import EarnPanel from "./EarnPanel";
 import AIAgentPanel from "./AIAgentPanel";
 import CorettaDashboard from "./CorettaDashboard";
 import ActivityPanel from "./ActivityPanel";
@@ -19,18 +24,17 @@ import { useWalletSession, WalletSessionProvider } from "@/hooks/useWalletSessio
 import { useWalletTracking } from "@/hooks/useWalletTracking";
 import { apiFetch, getApiToken } from "@/lib/api";
 
-type AppView = "dashboard" | "chat" | "approvals" | "settings" | "usage" | "activity";
+type AppView = "dashboard" | "chat" | "approvals" | "settings" | "usage" | "activity" | "earn" | "account";
 
-/**
- * App shell redesigned to match Halo-style landing:
- * light canvas #F5F5F5, clean sidebar, black CTAs.
- */
 export default function AppShell() {
+  const reduce = useReducedMotion();
   const { profile, hydrated } = useProfile();
   const onboardingRequired = hydrated && profile.onboardingVersion < 1;
   return (
     <WalletSessionProvider autoVerify={hydrated && !onboardingRequired}>
-      <AppShellContent />
+      <MotionConfig reducedMotion="user" transition={{ duration: reduce ? 0 : 0.62, ease: smoothEaseOut }}>
+        <AppShellContent />
+      </MotionConfig>
     </WalletSessionProvider>
   );
 }
@@ -132,7 +136,9 @@ function AppShellContent() {
       dashboard: "Opened dashboard",
       chat: "Opened chat",
       settings: "Opened settings",
+      account: "Opened account",
       usage: "Opened usage dashboard",
+      earn: "Opened Coretta Earn",
       approvals: "Opened approvals and notifications",
       activity: "Opened activity",
     };
@@ -148,37 +154,49 @@ function AppShellContent() {
   }
 
   return (
-    <div className="app-shell relative flex h-dvh overflow-hidden bg-black p-0 text-black md:p-3">
-      <div className="relative z-10 flex h-full w-full overflow-hidden md:rounded-[2rem] md:border md:border-white/10">
+    <div className="app-shell relative flex h-dvh overflow-hidden" data-view={view}>
+      <div className="relative z-10 flex h-full w-full overflow-hidden">
         <AppSidebar
           active={view}
           onDashboardClick={() => setView("dashboard")}
           onSettingsClick={() => setView("settings")}
           onUsageClick={() => setView("usage")}
+          onEarnClick={() => setView("earn")}
           onChatClick={() => {
             setChatVisited(true);
             setView("chat");
           }}
           onApprovalsClick={() => setView("approvals")}
           onActivityClick={() => setView("activity")}
-          onConnectWallet={() => setWalletOpen(true)}
+          onConnectWallet={() => verified || privyEmail ? setView("account") : setWalletOpen(true)}
           connected={isConnected || Boolean(privyEmail)}
           address={address}
           email={privyEmail}
           unreadCount={unreadCount}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F5FA] pb-[calc(4rem+env(safe-area-inset-bottom))] md:rounded-r-[1.9rem] md:pb-0">
+        <main className="workspace-main flex min-w-0 flex-1 flex-col overflow-hidden">
           {chatVisited && (
-            <div hidden={view !== "chat"} className={view === "chat" ? "flex h-full min-h-0 flex-1 flex-col" : "hidden"}>
+            <div hidden={view !== "chat"} className={view === "chat" ? "workspace-enter flex h-full min-h-0 flex-1 flex-col" : "hidden"}>
               <AIAgentPanel onRequestWallet={() => setWalletOpen(true)} composerDraft={composerDraft} />
             </div>
           )}
           {view !== "chat" && <PageTransition viewKey={view}>
             {view === "dashboard" ? (
-              <CorettaDashboard />
+              <CorettaDashboard
+                unreadCount={unreadCount}
+                onOpen={(section) => {
+                  if (section === "chat") setChatVisited(true);
+                  setView(section);
+                }}
+                onConnect={() => setWalletOpen(true)}
+              />
+            ) : view === "account" ? (
+              <AccountPanel onBack={() => setView("dashboard")} />
             ) : view === "settings" ? (
               <SettingsPanel onConnectWallet={() => setWalletOpen(true)} />
+            ) : view === "earn" ? (
+              <EarnPanel />
             ) : view === "usage" ? (
               <SponsorshipDashboard />
             ) : view === "approvals" ? (

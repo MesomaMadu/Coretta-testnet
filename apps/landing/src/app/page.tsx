@@ -4,6 +4,7 @@ import HaloInfoSection from "@/components/landing/HaloInfoSection";
 import HaloDamianSection from "@/components/landing/HaloDamianSection";
 import HaloUseCases from "@/components/landing/HaloUseCases";
 import HaloSecurityStrip from "@/components/landing/HaloSecurityStrip";
+import HaloFaq from "@/components/landing/HaloFaq";
 import Footer from "@/components/landing/Footer";
 
 /**
@@ -21,6 +22,7 @@ export default function HomePage() {
       <HaloDamianSection />
       <HaloUseCases />
       <HaloSecurityStrip />
+      <HaloFaq />
       <Footer />
     </div>
   );

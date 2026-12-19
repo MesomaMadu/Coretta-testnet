@@ -15,7 +15,7 @@ Generated for developer setup. Values marked **Configured** were detected in the
 
 | Item | Status |
 |------|--------|
-| Arc Testnet RPC (`ARC_TESTNET_RPC_URL`) | ✓ Default: `https://rpc.testnet.arc.network` |
+| Arc Testnet RPC (`ARC_TESTNET_RPC_URL`) | ✓ Default: `https://rpc.testnet.arc.io` |
 | Chain ID | ✓ `5042002` (Arc Testnet) |
 | `NEXT_PUBLIC_WC_PROJECT_ID` | ✓ Present in `apps/landing/.env.local` |
 

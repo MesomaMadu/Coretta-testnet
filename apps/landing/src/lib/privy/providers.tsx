@@ -13,6 +13,8 @@ export function PrivyAuthProvider({ children }: { children: ReactNode }) {
       appId={appId}
       config={{
         loginMethods: ["email", "google"],
+        // External wallet sessions and the pairing modal belong to Wagmi.
+        externalWallets: { walletConnect: { enabled: false } },
         embeddedWallets: { ethereum: { createOnLogin: "off" } },
       }}
     >

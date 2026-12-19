@@ -7,6 +7,7 @@ import { usePrivy } from "@privy-io/react-auth";
 import { useAccount, useDisconnect } from "wagmi";
 import { useProfile } from "@/hooks/useProfile";
 import { useWalletSession } from "@/hooks/useWalletSession";
+import { useDisplayPreference } from "@/hooks/useDisplayPreference";
 import { clearApiToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n/context";
 import { LOCALES } from "@/lib/i18n/translations";
@@ -41,6 +42,9 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
   } = usePrivy();
   const {
     boundWallet,
+    usageMetrics,
+    verified,
+    emailAuthenticated,
     smartWalletAddress,
     smartWalletActive,
     isBoundMismatch,
@@ -60,10 +64,13 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
   const [emailLogoutError, setEmailLogoutError] = useState<string | null>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
 
-  const [advancedShowRoutes, setAdvancedShowRoutes] = useState(true);
-  const [advancedShowBundler, setAdvancedShowBundler] = useState(false);
-  const [advancedShowUsage, setAdvancedShowUsage] = useState(true);
-  const [advancedShowSmartAddr, setAdvancedShowSmartAddr] = useState(true);
+  const [advancedShowRoutes, setAdvancedShowRoutes] = useDisplayPreference("routes");
+  const [advancedShowBundler, setAdvancedShowBundler] = useDisplayPreference("bundler");
+  const [advancedShowUsage, setAdvancedShowUsage] = useDisplayPreference("usage");
+  const [advancedShowSmartAddr, setAdvancedShowSmartAddr] = useDisplayPreference("smartAddr");
+  const usage = usageMetrics?.live && (usageMetrics.walletAddress
+    ? verified && usageMetrics.walletAddress.toLowerCase() === address?.toLowerCase()
+    : emailAuthenticated) ? usageMetrics : null;
   const [advancedDevDiag, setAdvancedDevDiag] = useState(false);
 
   const privyEmail = privyUser?.email?.address ?? null;
@@ -229,7 +236,8 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
                   { id: "smartAddr", label: "Show Smart Wallet Address", val: advancedShowSmartAddr, set: setAdvancedShowSmartAddr },
                   { id: "devDiag", label: "Developer Diagnostics", val: advancedDevDiag, set: updateDeveloperDiagnostics },
                 ].map((item) => (
-                  <label key={item.id} className="flex cursor-pointer items-center justify-between py-1">
+                  <div key={item.id}>
+                  <label className="flex cursor-pointer items-center justify-between py-1">
                     <span>{item.label}</span>
                     <input
                       type="checkbox"
@@ -238,6 +246,19 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
                       className="h-4 w-4 rounded accent-black"
                     />
                   </label>
+                  {item.val && item.id !== "devDiag" && (
+                    <p className="mt-1 break-words rounded-xl bg-violet-50 px-3 py-2 text-xs leading-5 text-violet-950">
+                      {item.id === "routes" && "Payment previews show each step of the route. Amounts, networks and fees stay visible even when this is off."}
+                      {item.id === "bundler" && "A bundler submits smart wallet operations to the network. Open a transfer receipt in Chat to see its user operation hash when available. This ID is different from the transaction hash."}
+                      {item.id === "usage" && (usage
+                        ? `This period · ${usage.txSimulationCount} simulations · ${usage.batchTxCount} batches · ${usage.swapRequestCount} swap requests`
+                        : "Live transfer counters are unavailable. Sign in and verify your account to check usage.")}
+                      {item.id === "smartAddr" && (smartWalletAddress
+                        ? <code className="break-all">{smartWalletAddress}</code>
+                        : "Your address will appear here and on your dashboard when your smart wallet is ready.")}
+                    </p>
+                  )}
+                  </div>
                 ))}
               </div>
             </SettingsCard>
@@ -311,7 +332,7 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
               )}
               {isConnected && address ? (
                 <div className="space-y-3">
-                  {smartWalletActive && smartWalletAddress && (
+                  {advancedShowSmartAddr && smartWalletActive && smartWalletAddress && (
                     <p className="text-xs text-black/50">
                       Smart Wallet:{" "}
                       <span className="font-mono text-black">
@@ -356,7 +377,7 @@ export default function SettingsPanel({ onConnectWallet }: Props) {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {emailSessionActive && smartWalletActive && smartWalletAddress && (
+                  {advancedShowSmartAddr && emailSessionActive && smartWalletActive && smartWalletAddress && (
                     <p className="text-xs text-black/50">
                       Smart Wallet:{" "}
                       <span className="font-mono text-black">
