@@ -677,6 +677,8 @@ export function useAgentChat(greeting?: string) {
       void persistMessage("assistant", content, reply.id);
       setPhase("idle");
     };
+    // A negative reply to a spelling suggestion isn't a payment cancellation.
+    if (prior?.suggested && typeof price === "string" && /^(?:no|nope)[.!?]*$/i.test(trimmed)) return answer(price);
     if (isPaymentCancellation(trimmed) && (!pendingRecipientSave || !/^(?:no|nope|cancel|never mind)[.!]?$/i.test(trimmed))) {
       paymentInstructionsRef.current = null;
       pendingDraftRef.current = null;
@@ -692,7 +694,10 @@ export function useAgentChat(greeting?: string) {
       return answer(chartCaption(chart));
     }
     if (price) {
-      if (typeof price === "string") return answer(price);
+      if (typeof price === "string") {
+        if (prior?.choices && /^(?:Which one\?|Which CoinGecko ID|Choose one|More than one)/.test(price)) marketRef.current = market;
+        return answer(price);
+      }
       try {
         const result = await apiFetch<PriceResult>("/v1/market/price", {
           method:"POST", auth:false, body:JSON.stringify(price), signal:AbortSignal.timeout(18000),

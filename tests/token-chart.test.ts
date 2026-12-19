@@ -3,7 +3,81 @@ import test from "node:test";
 import { chartHelp, parseChart } from "../apps/landing/src/lib/agent/token-chart";
 import { chartMatches, chartPoints, chartRequest } from "../apps/api/src/services/token-chart";
 import { pricePreference, parsePrice, priceAnswer, unavailablePrice } from "../apps/landing/src/lib/agent/token-price";
-import { priceRequest, spotPrice } from "../apps/api/src/services/token-chart";
+import { priceRequest, spotPrice, spellingChoices, tokenPrice, tokenChart } from "../apps/api/src/services/token-chart";
+
+test("a typo gets suggestions only, followed by an explicit price or chart choice", async t=>{
+  const eth={id:"ethereum",symbol:"ETH",name:"Ethereum"};
+  const uni={id:"uniswap",symbol:"UNI",name:"Uniswap"};
+  const now=Date.now();
+  const requests:string[]=[];
+  t.mock.method(globalThis,"fetch",async (url:string)=>{
+    requests.push(url);
+    if (url.endsWith("/coins/list")) return Response.json([eth,uni,{id:"../bad",symbol:"BAD",name:"Unisswap"}]);
+    if (url.includes("search?")) return Response.json({coins:url.endsWith("=uniswap") ? [uni] : []});
+    if (url.includes("simple/price?")) return Response.json({ethereum:{usd:2000,last_updated_at:Math.floor(now/1000)}});
+    if (url.includes("coins/uniswap/market_chart?")) return Response.json({prices:[[now-30000,4],[now,5]]});
+    throw new Error("Unexpected market request");
+  });
+  const q=priceRequest.parse(parsePrice("what's the price of ethereun now?"));
+  const answer=priceAnswer(q,await tokenPrice(q),now);
+  assert.match(answer.text,/Did you mean Ethereum \(ETH\)/);
+  assert.ok(answer.context?.suggested);
+  assert.equal(answer.context.id,undefined);
+  assert.match(String(parsePrice("no",answer.context,now)),/Which token/);
+  assert.equal(parsePrice("yes",answer.context,now+600000),null);
+  assert.equal(parsePrice("send 2 USDC to Alex",answer.context,now),null);
+  assert.equal(parsePrice("cancel payment",answer.context,now),null);
+  const chart=await tokenChart({token:"unisswap",days:7});
+  assert.ok("choices" in chart);
+  assert.deepEqual(chart.choices,[uni]);
+  assert.ok(!requests.some(s=>s.includes("simple/price") || s.includes("market_chart")));
+  for(const reply of ["yes","Yes, please","1","ETH","Ethereum"])
+    assert.deepEqual(parsePrice(reply,answer.context,now),{token:"ethereum",id:"ethereum"});
+  const confirmed=priceRequest.parse(parsePrice("yes",answer.context,now));
+  const quote=priceAnswer(confirmed,await tokenPrice(confirmed),now);
+  assert.equal(quote.context?.id,"ethereum");
+  const history=await tokenChart({token:uni.id,id:uni.id,days:7});
+  assert.ok("prices" in history && history.coin.id===uni.id && history.days===7);
+});
+
+test("spelling across tokens preserves exact hits, ambiguous choices and unrelated misses",()=>{
+  const coins=["Bitcoin","Cardano","Dogecoin","Solana","Uniswap","Shiba Inu","Ethereum","Etherex"]
+    .map(name=>({name,id:name.toLowerCase().replace(" ","-"),symbol:name.slice(0,3)}));
+  for(const [query,id] of [["bitcion","bitcoin"],["cardno","cardano"],["dogecion","dogecoin"],["solnaa","solana"],
+    ["unisswap","uniswap"],["shbia inu","shiba-inu"],["ethereun","ethereum"]]){
+    const matches=spellingChoices(query,coins);
+    assert.equal(matches.suggested,true);
+    assert.deepEqual(matches.choices.map(c=>c.id),[id]);
+  }
+  const exact={id:"different",symbol:"BITCION",name:"Another token"};
+  assert.deepEqual(spellingChoices("bitcion",[...coins,exact]).choices,[exact]);
+  for(const query of ["et","xyzzzzzz","bbc"]) assert.deepEqual(spellingChoices(query,coins).choices,[]);
+  const multi=priceAnswer({token:"etherem"},spellingChoices("etherem",coins));
+  assert.equal(multi.context?.choices?.length,2);
+  assert.equal(typeof parsePrice("yes",multi.context),"string");
+  assert.deepEqual(parsePrice("second",multi.context),{token:"etherex",id:"etherex"});
+  assert.doesNotMatch(priceAnswer({token:"xyzzzzzz"},{choices:[],more:false}).text,/bitcoin/i);
+});
+
+test("casual price follow-ups preserve ticker choices across conversation openers",()=>{
+  const prior={token:"ethereum",id:"ethereum",updated:Date.now(),hideChart:true};
+  for (const intro of ["Nice. ","cool, ","thanks! ","OK. So ","Great! ","Thanks Damian, ","Alright ","Got it. ","Oh, ",""]) {
+    for (const ask of ["what about ","how about ","and what about ","what of ","and "]) {
+      for (const coin of ["GRASS","$GRASS","ONDO","1INCH","JUP","HYPE","WIF","TAO","RAY","ENA"]) {
+        const prompt=intro+ask+coin+"?";
+        const pref=pricePreference(prompt,prior);
+        const expected={token:coin.replace("$","").toLowerCase()};
+        assert.deepEqual(parsePrice(pref.text,prior),expected,prompt);
+        assert.deepEqual(parsePrice(prompt),expected,prompt);
+      }
+    }
+  }
+  assert.ok(pricePreference("nice. what about GRASS?",prior).hideChart);
+  assert.deepEqual(parsePrice("nice. what about grass?",prior),{token:"grass"});
+  assert.deepEqual(parsePrice("GRASS?",prior),{token:"grass"});
+  for (const text of ["nice. what about my balance?", "what about my swap?", "how about send 10 USDC to Alice","what about my wallet?","OK","NO","YES","STOP","CANCEL"])
+    assert.equal(parsePrice(text,prior),null,text);
+});
 
 test("Damian recognizes 200,000 USD quote questions across symbols, names and IDs", () => {
   const tokens = ["Bitcoin","BTC","ETH","ethereum","sol","Solana","USDC","USD Coin","tether","EURC",

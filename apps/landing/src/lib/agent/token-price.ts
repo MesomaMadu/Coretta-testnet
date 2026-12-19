@@ -1,38 +1,57 @@
 type Coin = {id:string; symbol:string; name:string};
-export type PriceResult = {coin:Coin; usd:number; change:number|null; timestamp:number} | {choices:Coin[]; more:boolean};
-export type PriceContext = {token:string; id?:string; choices?:Coin[]; updated:number; hideChart?:boolean};
+export type PriceResult = {coin:Coin; usd:number; change:number|null; timestamp:number} | {choices:Coin[]; more:boolean; suggested?:boolean};
+export type PriceContext = {token:string; id?:string; choices?:Coin[]; updated:number; hideChart?:boolean; suggested?:boolean};
 type Query = {token:string; id?:string};
 export const priceHelp = "Ask about one token at a time, for example “What’s Bitcoin worth in USD today?”";
 export const unavailablePrice = "I couldn’t verify a recent price from CoinGecko. Try again in a minute.";
 
+function priceLead(input:string) {
+  return input.trim().replace(/^(?:(?:oh|ah|ok(?:ay)?|nice|cool|great|thanks?(?: damian)?|thank you|awesome|perfect|alright|got it|interesting|wow|sure|hey|damian|please|abeg|well|so|good|sweet|right|i see)(?:[.,!?:;]+ *|\s+))+(?=\S)/i,"");
+}
+
 export function pricePreference(input:string, prior?:PriceContext) {
-  const stripped = input.replace(/\b(?:without (?:a |the )?(?:price )?(?:chart|graph)|no (?:price )?(?:chart|graph)s?|(?:don['’]?t|do not) (?:show|include|open|draw|display)(?: me)? (?:a |the )?(?:price )?(?:chart|graph)|skip (?:the )?(?:chart|graph))\b/gi," ")
+  const stripped = priceLead(input).replace(/\b(?:without (?:a |the )?(?:price )?(?:chart|graph)|no (?:price )?(?:chart|graph)s?|(?:don['’]?t|do not) (?:show|include|open|draw|display)(?: me)? (?:a |the )?(?:price )?(?:chart|graph)|skip (?:the )?(?:chart|graph))\b/gi," ")
     .replace(/\b(?:just|only) (?:give me |show me |tell me )?(?:the )?price\b|\bprice only\b/gi,"price")
     .replace(/\b(?:text only|no visuals?)\b/gi," ").replace(/^[, .]+|[, .]+$/g,"").replace(/,\s*([?!])/g,"$1").trim();
   const text = stripped.replace(/\?[,]?\s+price$/i,"?").replace(/(?:,?\s+price)$/i, match=>/\bprice\b/i.test(stripped.slice(0,-match.length)) ? "" : match);
   const excluded = /\b(?:charts?|graphs?|text only|no visuals?|price only|(?:just|only) (?:give me |show me |tell me )?(?:the )?price)\b/i.test(input);
   const explicitChart = /\b(?:chart|graph)s?\b/i.test(text);
-  return {text,hideChart:!explicitChart && (excluded || Boolean(prior?.hideChart && /^(?:what about|how about|and |refresh|again)/i.test(text)))};
+  return {text,hideChart:!explicitChart && (excluded || Boolean(prior?.hideChart && /^(?:what (?:about|of)|how about|and |refresh|again)/i.test(text)))};
 }
 
 export function parsePrice(input:string, previous?:PriceContext, now = Date.now()):Query|string|null {
   const prior = previous && now >= previous.updated && now - previous.updated < 10 * 60_000 ? previous : undefined;
-  const text = input.toLowerCase().replace(/[’‘]/g,"'").replace(/[?!.]+$/g,"").trim()
+  const raw=priceLead(input).replace(/[?!.]+$/g,"").trim().replace(/\s+/g," ");
+  const text = raw.toLowerCase().replace(/[’‘]/g,"'").replace(/[?!.]+$/g,"").trim()
     .replace(/\s+/g," ").replace(/^(?:hey[,]? )?(?:damian[,]? )?(?:please |abeg[,]? )?/,"");
   if (prior?.choices) {
+    if (prior.suggested) {
+      if (/^(?:no|nope|no thanks|not that one|none of (?:them|those))$/.test(text))
+        return "Which token did you mean? Send its full name or ask for the price using its CoinGecko ID.";
+      const yes=/^(?:yes|yeah|yep|correct|that's right|that's the one|sure)(?:,? please)?$/.test(text);
+      if (yes && prior.choices.length!==1) return "Which one? Reply with the number or CoinGecko ID.";
+      const matches=prior.choices.filter(c=>[c.id,c.symbol,c.name].some(s=>s.toLowerCase()===text));
+      if (matches.length>1) return "More than one token matches. Reply with the number or CoinGecko ID.";
+      const chosen=yes ? prior.choices[0] : matches[0];
+      if (chosen) return {token:chosen.id,id:chosen.id};
+    }
     const selection = /^(?:(?:option|number|the) )?(\d{1,2}|first|second|third|fourth|fifth)(?: one)?$/.exec(text);
     const n = selection ? Number(selection[1]) || ["","first","second","third","fourth","fifth"].indexOf(selection[1]) : 0;
     const match = selection ? prior.choices[n-1] : prior.choices.find(c => c.id === text);
-    if (match) return {token:prior.token,id:match.id};
+    if (match) return {token:prior.suggested ? match.id : prior.token,id:match.id};
     if (selection) return "Choose one of the listed CoinGecko IDs or ask for the price again.";
   }
   const direct = /^(?:what(?:'s| is) (?:the )?)?price (?:of |for )?coingecko id[: ]+([a-z0-9][a-z0-9-]{0,99})$/.exec(text);
   if (direct) return {token:direct[1],id:direct[1]};
   const prose = text.replace(/[\w.+-]+@[\w.-]+\.\w+|@[\w.-]+/g," ");
-  const follow = /^(?:(?:what|how) about|and) (.+)$/.exec(text);
+  const follow = /^(?:and )?(?:(?:what|how) about|what of|and) (.+)$/.exec(text);
+  const ticker = /^(?:\$[a-zA-Z0-9]{2,16}|[A-Z0-9]{2,16})$/;
+  const namedTicker=follow && !previous && ticker.test(raw.slice(-follow[1].length)) &&
+    !/^(?:it|me|you|us|them|that|this|him|her|now|later|today|please|tomorrow|yes|no|ok|done|thanks|why|who|what|where|when|there|here|\d+)$/i.test(follow[1]);
+  const nextTicker=prior && !prior.choices && ticker.test(raw) && !/^(?:yes|no|ok|stop|cancel|help|thanks|hi|hey|nice|cool|why|how|what|when|where|who|got|again|now|refresh|update|it|send|earn|swap|bridge|us|me|you|and|hello|bye|done|good|great|\d+)$/i.test(raw);
   const explicit = /\b(?:prices?|priced|worth|trading (?:at|for)|going for|value of|cost of|quote for)\b/.test(prose);
   const howMuch = /^how much(?:'s| is| does| for) /.test(text);
-  if (!explicit && !howMuch && !(prior && (follow || /^(?:refresh|again|now|update it)$/.test(text)))) return null;
+  if (!explicit && !howMuch && !namedTicker && !nextTicker && !(prior && (follow || /^(?:refresh|again|now|update it)$/.test(text)))) return null;
   if (/\b(?:charts?|graphs?|plot|history|trend|alerts?|peg|depeg|liquidity|pools?|fees?|apy|balance|wallet|my|portfolio|spending|transaction|recipient|coretta|receipt|settings|cancel|smart arrival|gas fees?|payment request)\b/.test(prose)) return null;
   if (/\b(?:send|pay|swap|transfer|bridge|buy|sell|approve|withdraw|deposit|supply|wire|remit|convert|exchange|split|move|give|forward|dispatch|deliver)\b/.test(prose.replace(/^give me /,""))) {
     return explicit ? "Please ask for a price separately from a payment." : null;
@@ -62,12 +81,17 @@ export function parsePrice(input:string, previous?:PriceContext, now = Date.now(
 
 export function priceAnswer(query:Query,data:PriceResult,now = Date.now()):{text:string;context?:PriceContext} {
   if ("choices" in data) {
-    if (!data.choices.length) return {text:"I couldn’t find an exact match on CoinGecko. Try the full token name or ask “Price of CoinGecko ID bitcoin”."};
+    if (!data.choices.length) return {text:"I couldn’t match “"+query.token+"” on CoinGecko. Check the spelling or try the full token name, ticker or CoinGecko ID."};
     const choices = data.choices.slice(0,5);
-    return {text:"Which token did you mean? Reply with the number or CoinGecko ID.\n"+
+    const context={token:query.token,choices,updated:now,suggested:data.suggested};
+    if (data.suggested && choices.length===1) {
+      const c=choices[0];
+      return {text:"Did you mean "+c.name+" ("+c.symbol.toUpperCase()+")? Reply yes to check the price or no to decline.\nCoinGecko ID · "+c.id,context};
+    }
+    return {text:(data.suggested ? "I found similar spellings. " : "")+"Which token did you mean? Reply with the number or CoinGecko ID.\n"+
       choices.map((c,i)=>(i+1)+". "+c.name+" ("+c.symbol.toUpperCase()+") · "+c.id).join("\n") +
       (data.more || data.choices.length > 5 ? "\nMore matches exist. Ask using the full CoinGecko ID." : ""),
-      context:{token:query.token,choices,updated:now}};
+      context};
   }
   if (!(data.usd > 0) || !Number.isFinite(data.usd) || !Number.isFinite(data.timestamp) ||
       now-data.timestamp > 300000 || data.timestamp>now+30000) return {text:unavailablePrice};

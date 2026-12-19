@@ -7,7 +7,7 @@ import { RefreshCw } from "lucide-react";
 
 type Coin = { image?:string; name:string; symbol:string; id:string };
 type History = { coin:Coin; days:number; prices:[number,number][] };
-type Response = History | { choices:Coin[]; more:boolean };
+type Response = History | { choices:Coin[]; more:boolean; suggested?:boolean };
 const ranges = [1,7,30,90] as const;
 const usd = (n:number) => "$" + n.toLocaleString("en-US",{maximumSignificantDigits:7});
 const stamp = (t:number) => new Date(t).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
@@ -47,8 +47,9 @@ function Plot({data}:{data:History}) {
   </>;
 }
 
-export default function TokenChart({query:{token,days:initial,id:initialId}}:{query:ChartQuery & {id?:string}}) {
+export default function TokenChart({query:{token:initialToken,days:initial,id:initialId}}:{query:ChartQuery & {id?:string}}) {
   const root = useRef<HTMLElement>(null);
+  const [token,setToken] = useState(initialToken);
   const [days,setDays] = useState(initial);
   const [id,setId] = useState<string | undefined>(initialId);
   const [response,setResponse] = useState<Response>();
@@ -100,9 +101,9 @@ export default function TokenChart({query:{token,days:initial,id:initialId}}:{qu
     {error && <p role="alert" className="py-2 text-amber-900">CoinGecko couldn't refresh this chart. {data ? "Showing the last available prices." : "Try again in a minute."}</p>}
     {!response && !error && <p role="status">Checking CoinGecko prices…</p>}
     {response && "choices" in response && <>
-      <p>{response.choices.length ? "Which token did you mean?" : "No exact match. Try the full token name or CoinGecko ID."}</p>
+      <p>{response.suggested ? "Did you mean one of these? Choose a token to view its chart." : response.choices.length ? "Which token did you mean?" : "No exact match. Try the full token name or CoinGecko ID."}</p>
       {response.choices.map(c => <button key={c.id} type="button" className="mt-2 block w-full rounded-xl bg-violet-50 p-3 text-left hover:bg-violet-100"
-        onClick={()=>{setResponse(undefined);setId(c.id);}}>{c.name} · {c.symbol.toUpperCase()} · {c.id}</button>)}
+        onClick={()=>{setResponse(undefined);if (response.suggested) setToken(c.id);setId(c.id);}}>{c.name} · {c.symbol.toUpperCase()} · {c.id}</button>)}
       {response.more && <p>For more matches, ask using the CoinGecko ID.</p>}
     </>}
     {data && <>

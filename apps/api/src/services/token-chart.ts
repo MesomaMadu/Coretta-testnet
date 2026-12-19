@@ -77,9 +77,61 @@ function read<T>(path: string, ttl: number, parse: (value:unknown) => T): Promis
   return value;
 }
 
+// One insertion, deletion, substitution or adjacent transposition. Keep the
+// work linear per name and avoid guessing at short, crowded ticker symbols.
+function closeSpelling(a:string,b:string) {
+  if (Math.abs(a.length-b.length)>1 || Math.min(a.length,b.length)<4) return false;
+  let i=0;
+  while (i<a.length && a[i]===b[i]) i++;
+  if (a.length!==b.length) return a.length>b.length
+    ? a.slice(i+1)===b.slice(i) : a.slice(i)===b.slice(i+1);
+  return i<a.length && (a.slice(i+1)===b.slice(i+1) ||
+    (a[i]===b[i+1] && a[i+1]===b[i] && a.slice(i+2)===b.slice(i+2)));
+}
+
+function directory(raw:unknown):Coin[] {
+  if (!Array.isArray(raw) || raw.length>100000) throw new Error("CHART_DIRECTORY");
+  const coins=new Map(verified.map(c=>[c.id,c as Coin]));
+  for (const row of raw) {
+    if (!row || typeof row.id!=="string" || coins.has(row.id) || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(row.id) ||
+        typeof row.name!=="string" || typeof row.symbol!=="string" || row.name.length>100 || row.symbol.length>32 ||
+        !row.name.trim() || !row.symbol.trim() || /[\p{Cc}\p{Cf}]/u.test(row.name+row.symbol)) continue;
+    coins.set(row.id,{id:row.id,name:row.name,symbol:row.symbol});
+  }
+  return [...coins.values()];
+}
+
+export function spellingChoices(token:string, coins:Coin[]) {
+  const exact:Coin[]=[], similar:Coin[]=[];
+  const key=token.replace(/[ ._-]/g,"");
+  for (const coin of coins) {
+    const name=coin.name.toLowerCase(), symbol=coin.symbol.toLowerCase();
+    if (token===coin.id || token===name || token===symbol) exact.push(coin);
+    else if (key.length>=4 && [name,coin.id].some(s=>{
+      const candidate=s.replace(/[ ._-]/g,"");
+      return key===candidate || closeSpelling(key,candidate);
+    })) similar.push(coin);
+  }
+  const choices=exact.length ? exact : similar;
+  return {choices:choices.slice(0,20),more:choices.length>20,suggested:!exact.length && !!similar.length};
+}
+
 async function resolveToken({token,id}:z.infer<typeof priceRequest>) {
   const known = verified.find(c => [c.symbol,c.name,c.id].some(s => s.toLowerCase() === token));
   const coins = known ? [known] : await read("search?query=" + encodeURIComponent(token), 600000, v => chartMatches(token,v));
+  if (!coins.length && token.length>=4 && (!id || token===id)) {
+    let list:Coin[];
+    try {
+      list=await read("coins/list",3600000,directory);
+    } catch {
+      // Exact search succeeded with no hits. Local names can still help.
+      list=verified;
+    }
+    const matches=spellingChoices(token,list);
+    if (!id) return matches;
+    const exact=matches.choices.find(c=>c.id===id);
+    if (exact) return exact;
+  }
   const coin = id ? coins.find(c => c.id === id) : coins.length === 1 ? coins[0] : undefined;
   return coin ?? { choices: coins.slice(0,20), more: coins.length > 20 };
 }
