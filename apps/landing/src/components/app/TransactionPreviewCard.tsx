@@ -149,6 +149,9 @@ export default function TransactionPreviewCard({
                   >
                     {r.name}
                   </span>
+                  {r.displayAddress && r.displayAddress !== r.name && (
+                    <span className="break-all font-mono text-[10px] text-black/60">{r.displayAddress}</span>
+                  )}
                   {r.destinationChainLabel ? (
                     <span className="text-[10px] text-black/45">
                       {r.destinationChainLabel}
@@ -160,6 +163,7 @@ export default function TransactionPreviewCard({
           </>
         ) : (
           <>
+            {preview.recipientIdentity && <Row label="Account" value={preview.recipientIdentity} />}
             <Row label="Amount" value={`${preview.amount} ${preview.asset}`} />
             {preview.receiveAsset && (
               <Row

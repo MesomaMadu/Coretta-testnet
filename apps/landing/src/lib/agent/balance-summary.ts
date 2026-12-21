@@ -22,7 +22,7 @@ export type DamianChainBalances = {
 };
 
 export function isDamianBalanceQuestion(text: string): boolean {
-  return /\b(?:balances?|how\s+much|wallet\s+summary|show\s+(?:me\s+)?my\s+wallet)\b/i.test(text);
+  return /\b(?:balances?|how\s+much\s+(?:(?:usdc|eurc|money|cash)\s+)?(?:do i have|is (?:in|left)|have i got)|wallet\s+summary|show\s+(?:me\s+)?my\s+wallet)\b/i.test(text);
 }
 
 export function verifiedAmount(value: string | null | undefined, ready: boolean): string | null {

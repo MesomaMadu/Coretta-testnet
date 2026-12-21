@@ -13,10 +13,7 @@ export type RemitTarget = {
   payload: RemitRecipientPayload;
 };
 
-const EVM_RE = /0x[a-fA-F0-9]{40}/i;
-const EMAIL_RE = /[\w.+-]+@[\w.-]+\.\w+/;
-
-/** Resolve a free-text token to an on-chain remit payload (wallet or email only). */
+/** Resolve a complete identifier to an on-chain remit payload (wallet or email only). */
 export function resolveRemitPayload(token: string): RemitRecipientPayload | null {
   const t = token.trim();
   if (/^0x[a-fA-F0-9]{40}$/i.test(t)) {
@@ -25,30 +22,15 @@ export function resolveRemitPayload(token: string): RemitRecipientPayload | null
   if (/^[\w.+-]+@[\w.-]+\.\w+$/.test(t)) {
     return { type: "email", value: t };
   }
-  const evm = t.match(EVM_RE);
-  if (evm) return { type: "wallet", value: evm[0] };
-  const email = t.match(EMAIL_RE);
-  if (email) return { type: "email", value: email[0] };
   return null;
 }
 
 function batchEntryToTarget(r: BatchRecipient): RemitTarget | null {
-  // Prefer typed identity, then re-parse the name field.
-  if (r.identityType === "address") {
-    const payload = resolveRemitPayload(r.name);
-    if (payload?.type === "wallet") {
-      return { amount: r.amount, label: payload.value, payload };
-    }
-  }
-  if (r.identityType === "email") {
-    const payload = resolveRemitPayload(r.name);
-    if (payload?.type === "email") {
-      return { amount: r.amount, label: payload.value, payload };
-    }
-  }
-  const payload = resolveRemitPayload(r.name);
-  if (!payload) return null;
-  return { amount: r.amount, label: payload.value, payload };
+  // Pin email recipients to the exact wallet verified and displayed before approval.
+  const wallet = r.identityType === "email" ? r.displayAddress : r.identityType === "address" ? r.name : null;
+  const payload = wallet && resolveRemitPayload(wallet);
+  if (!payload || payload.type !== "wallet") return null;
+  return { amount: r.amount, label: r.name, payload };
 }
 
 /**
@@ -91,22 +73,10 @@ export function buildRemitTargets(
           "Recipient must be a full EVM address (0x…) or email. Names alone cannot be settled on-chain yet.",
       };
     }
-    // Dedupe by wallet/email value (keep first amount)
-    const seen = new Set<string>();
-    const deduped: RemitTarget[] = [];
-    for (const t of targets) {
-      const key = `${t.payload.type}:${t.payload.value.toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      deduped.push(t);
-    }
-    if (deduped.length > MAX_REMIT_RECIPIENTS) {
-      return {
-        ok: false,
-        reason: `Maximum ${MAX_REMIT_RECIPIENTS} wallets per transfer.`,
-      };
-    }
-    return { ok: true, targets: deduped };
+    const wallets = new Set(targets.map(target => target.payload.value.toLowerCase()));
+    if (wallets.size !== targets.length)
+      return { ok: false, reason: "Multiple recipients share a wallet. Combine their amounts and request a new preview." };
+    return { ok: true, targets };
   }
 
   // Single recipient (caller may already have replaced "Your wallet" with an EOA)

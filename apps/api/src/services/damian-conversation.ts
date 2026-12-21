@@ -186,8 +186,8 @@ export async function generateDamianConversationReply(params: {
       body: JSON.stringify({
         model: config.xaiModel,
         input: structured ? [
-          { role: "system", content: "Extract one direct payment instruction. Intent is send, swap, bridge or other. Copy literal recipient name, number, source and destination. Uppercase assets. Empty strings for missing fields. Use other for questions, conditions, or ambiguity." },
-          { role: "user", content: sanitizedUserMessage },
+          { role: "system", content: "Interpret the final user message only. Prior turns are context for language, never evidence for a missing payment field or approval. Extract one direct payment instruction. Intent is send, swap, bridge or other. Copy literal recipient name, number, source and destination. Uppercase assets. Empty strings for missing fields. Use other for questions, conditions, or ambiguity." },
+          ...input.filter(message => message.role !== "system").slice(-MAX_CONTEXT_MESSAGES - 1),
         ] : input,
         ...(structured ? { text: { format: intentFormat } } : {}),
         store: false,
@@ -206,7 +206,9 @@ export async function generateDamianConversationReply(params: {
     if (!text) return null;
     if (structured) {
       const suggestion = groundedSuggestion(params.userMessage, JSON.parse(text));
-      return suggestion ? "Did you mean “" + suggestion + "”? Restate the full instruction with the network for a fresh preview." : null;
+      return suggestion
+        ? { suggestion, reply: "Did you mean “" + suggestion + "”? If the details are right, reply “preview that” to review it. No payment has been submitted." }
+        : "I couldn't verify the payment details. Please specify the action, amount, token, recipient and network.";
     }
     if (!isDamianModelReplySafe(text)) {
       log.warn("damian", "Blocked an unsafe conversation provider reply", {

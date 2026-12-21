@@ -524,9 +524,12 @@ export function parseMultiSend(
     const name = (leg?.[3] ?? part).trim();
     const amount = leg?.[1] ?? firstAmount;
     if (!validateAmountToken(amount) || (leg?.[2] && leg[2].toUpperCase() !== asset)) return invalid;
-    if (parseIdentity(name) === "name" && (!/^@?\p{L}[\p{L}\d._'-]*$/u.test(name)
-      || /^(?:and|or|each|please|thanks|today|now|instead|wait|then|also|for|to|on)$/i.test(name))) return invalid;
+    if (parseIdentity(name) === "name" && (!/^@?\p{L}[\p{L}\d._'-]*(?: +\p{L}[\p{L}'-]*){0,4}$/u.test(name)
+      || /\b(?:and|or|each|please|thanks|today|now|instead|wait|then|also|for|to|on)\b/i.test(name))) return invalid;
     recipients.push(toRecipient(name, amount));
+  }
+  if (!explicit && !/\b(?:to each|each to)\b/i.test(text.slice(0, match[0].length - rawTail.length))) {
+    return { error: "Is " + firstAmount + " " + asset + " for each recipient or the total? Say “each” or specify the amount for every recipient." };
   }
   const total = sumAmounts(recipients);
   if (!validateAmountToken(total)) return { error: "The combined amount exceeds 100. Please reduce the total." };

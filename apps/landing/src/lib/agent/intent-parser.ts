@@ -42,17 +42,9 @@ function parseRecipient(text: string): string | null {
   if (evm) return evm[0];
   const email = text.match(/[\w.+-]+@[\w.-]+\.\w+/);
   if (email) return email[0];
-  // Names only: letters first, no 0x prefix
-  const toMatch = text.match(
-    /(?:to|for)\s+([A-Za-z][A-Za-z0-9\s.'-]{0,40}?)(?:\s|$|\.|,)/i,
-  );
-  if (toMatch) {
-    const name = toMatch[1].trim();
-    // Guard: never accept a partial/broken hex as a name
-    if (/^0x/i.test(name) || /\b0x[a-fA-F0-9]/i.test(name)) return null;
-    return name;
-  }
-  return null;
+  // Match the entire label. A shorter prefix may belong to a different wallet.
+  const label = /^(?:to|for)\s+(@?[\p{L}][\p{L}\d ._’'-]{0,79})$/iu.exec(text.trim())?.[1];
+  return label?.trim() || null;
 }
 
 function detectAsset(text: string): AssetSymbol | null {
@@ -159,7 +151,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
   const pause = paymentPause(input);
   if (pause) return { ok: false, reason: "ambiguous", requiresClarification: true, message: pause };
   if (isPaymentDiscussion(input)) {
-    return { ok: false, reason: "ambiguous", requiresClarification: false,
+    return { ok: false, reason: "ambiguous", requiresClarification: /\b(?:send|pay|transfer|bridge|swap|credit|give|convert|USDC|EURC)\b/i.test(input),
       message: "No payment has been prepared. Are you asking how this works, or would you like a preview to review?" };
   }
   let text = normalizePaymentLanguage(normalizeBridgeAmountWords(normalizeInformalSend(input)))
@@ -181,6 +173,10 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
 
   if (/\bUSDT\b/i.test(text)) {
     return { ok: false, reason: "unsupported", requiresClarification: true, message: "Coretta supports USDC and EURC on Arc Testnet. Which of those assets would you like to use?" };
+  }
+  if (/^(?:send|transfer|pay|remit|forward)\b/i.test(text) && !/\b(?:bridge|swap|convert)\b/i.test(text)) {
+    const tokens = new Set(text.replace(/[\w.+-]+@[\w.-]+\.\w+/g, "").toUpperCase().match(/\b(?:USDC|EURC)\b/g));
+    if (tokens.size > 1) return { ok: false, reason: "ambiguous", requiresClarification: true, message: "Please give each token its own send instruction and recipient." };
   }
   const followUp = parseTransactionFollowUp(text, previous);
   if (followUp) return followUp;
@@ -520,6 +516,8 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     const from = swapAndSend[2].toUpperCase() as AssetSymbol;
     const to = swapAndSend[3].toUpperCase() as AssetSymbol;
     const sendTail = swapAndSend[4].trim();
+    if (!/\b(?:equally|evenly|in half)\b/i.test(sendTail) && /^(?:it|the (?:quoted )?(?:output|proceeds))\s+to\s+.*(?:\s+and\s+|[,;])/i.test(sendTail))
+      return { ok: false, reason: "ambiguous", requiresClarification: true, message: "How should I divide the swap output? State the allocation for all recipients." };
     const listedRecipients = splitRecipients(sendTail);
     if (listedRecipients.length > MAX_BATCH_RECIPIENTS) {
       return {
@@ -713,8 +711,10 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     };
   }
 
+  if (/\b(?:send|transfer|pay|remit|forward)\b/i.test(text) && /[,;]|\s+and\s+/i.test(text))
+    return { ok: false, reason: "ambiguous", requiresClarification: true, message: "Please specify each payment separately with one amount, token and recipient." };
   const recipientFirstSend =
-    /(?:send|transfer|pay|remit|forward)\s+(.+?)\s+(?:another\s+)?(\d+(?:\.\d+)?)\s*(USDC|EURC)\b/i.exec(
+    /^(?:send|transfer|pay|remit|forward)\s+(.+?)\s+(?:another\s+)?(\d+(?:\.\d+)?)\s*(USDC|EURC)$/i.exec(
       text,
     );
   if (recipientFirstSend) {
@@ -756,7 +756,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
   }
 
   const sendMatch =
-    /(?:send|transfer|pay|remit|forward)\s+(\d+(?:\.\d+)?)\s*(USDC|EURC)?\s*(?:to|for)\s+(.+)/i.exec(text);
+    /^(?:send|transfer|pay|remit|forward)\s+(\d+(?:\.\d+)?)\s*(USDC|EURC)?\s*(?:to|for)\s+([\s\S]+)/i.exec(text);
   if (sendMatch) {
     const amount = parseAmount(sendMatch[1]);
     let asset = (sendMatch[2]?.toUpperCase() as AssetSymbol) || detectAsset(text);
@@ -767,7 +767,7 @@ export function parseUserIntent(input: string, previous?: TransactionDraft | nul
     const recipient =
       (evmInTail ? evmInTail[0] : null) ||
       (emailInTail ? emailInTail[0] : null) ||
-      parseRecipient(text) ||
+      parseRecipient(`to ${tail}`) ||
       // Only fall back to free-text tail if it is clearly a name (no 0x)
       (!/^0x/i.test(tail) && !tail.includes("0x") ? tail : null);
     if (!amount) {

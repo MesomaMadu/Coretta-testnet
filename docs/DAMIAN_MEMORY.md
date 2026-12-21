@@ -35,11 +35,23 @@ An address is saved only after an explicit confirmation request containing the
 exact address, label, and Arc Testnet network. Labels are descriptions supplied
 by the user. They do not prove real-world identity or wallet ownership.
 
-One label can have several addresses. A single preferred address can resolve a
-label, but every transfer still shows the exact destination in the locked
-preview. If no unique preferred match exists, Damian asks the user to choose.
+Damian matches the full label after normalizing case, whitespace and Unicode.
+Partial matches cannot select a wallet. If the label has multiple addresses,
+Damian asks for the exact address even when one address is marked preferred.
 
 Deleting a saved recipient is a soft delete. Historical transfers remain intact.
+
+## Draft recovery and cancellation
+
+A draft lasts up to 30 minutes. A shorter quote deadline also limits the
+preview. Editing the amount, asset or recipient requires a fresh preview.
+A retry is available only for the current failed task in the same session.
+
+With memory enabled, the browser stores the latest acknowledged user message
+ID for an unfinished instruction. It clears this checkpoint before the next
+write. Recovery requires a matching ID in the active conversation, so an
+unsaved cancellation, a different browser or missing local storage requires a
+fresh instruction. Replaying chat history never restores payment approval.
 
 ## Transaction integration
 
@@ -57,7 +69,12 @@ wallet-signed requests.
 The API can call xAI's Responses API when `XAI_API_KEY` is configured. The model
 has no transaction or database tools. Wallet addresses, email addresses, phone
 numbers, and bearer tokens are redacted from model context. Financial facts come
-from Coretta's deterministic APIs, not model prose.
+from Coretta's deterministic APIs.
+
+The interpreter can use redacted conversation context to understand wording.
+Payment fields must match the current message. To review a validated suggestion,
+reply “preview that” on the next turn. The local parser, recipient checks,
+quote requirements and explicit approval still apply.
 
 Required server-only configuration:
 

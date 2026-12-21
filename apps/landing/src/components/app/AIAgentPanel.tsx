@@ -31,7 +31,6 @@ import { getTransactions, upsertTransaction, type TransactionRecord } from "@/li
 import { humanizeTxFailure, mapTransferStateToLifecycle } from "@/lib/tx-errors";
 import {
   buildRemitTargets,
-  MAX_REMIT_RECIPIENTS,
   type RemitTarget,
 } from "@/lib/agent/remit-targets";
 import { Button } from "@/components/ui/button";
@@ -296,8 +295,9 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
     }
     if (!canTransact) return;
 
-    const ok = await confirmAndSign(needsWalletSignature);
-    if (!ok || !preview) return;
+    if (!preview) return;
+    const ok = await confirmAndSign(preview.id, needsWalletSignature);
+    if (!ok) return;
 
     const isSwap =
       preview.action === "swapUSDCtoEURC" || preview.action === "swapEURCtoUSDC";
@@ -1050,7 +1050,7 @@ export default function AIAgentPanel({ onRequestWallet, composerDraft }: Props) 
       return;
     }
 
-    const targets: RemitTarget[] = built.targets.slice(0, MAX_REMIT_RECIPIENTS);
+    const targets: RemitTarget[] = built.targets;
     if (targets.length === 0) {
       const reason =
         "Recipient must be a full EVM address (0x…) or email. Names alone cannot be settled on-chain yet.";

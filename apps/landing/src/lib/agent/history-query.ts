@@ -17,7 +17,7 @@ export type DamianHistoryQuery = {
   limit: number;
 };
 
-function historyPeriod(text: string): DamianHistoryPeriod | undefined {
+export function historyPeriod(text: string): DamianHistoryPeriod | undefined {
   if (/\byesterday\b/i.test(text)) return "yesterday";
   if (/\blast\s+7\s+days\b/i.test(text)) return "last_7_days";
   if (/\blast\s+30\s+days\b/i.test(text)) return "last_30_days";
@@ -70,4 +70,21 @@ export function parseDamianHistoryQuery(text: string): DamianHistoryQuery | null
     txHash,
     limit,
   };
+}
+
+const previousRecipient = /\b(?:(?:the|my)\s+)?(?:(?:same|previous|last)\s+(?:recipient|address)|address\s+i\s+used\s+(?:last time|before|yesterday))\b/i;
+
+export function referencesPreviousRecipient(input: string) {
+  return previousRecipient.test(input);
+}
+
+/** Resolve just the reference. Everything else must still pass the ordinary parser. */
+export function bindPreviousRecipient(input: string, address: string): string | null {
+  if (!/^0x[a-f\d]{40}$/i.test(address) || !previousRecipient.test(input)) return null;
+  const bound = input.replace(previousRecipient, address);
+  return previousRecipient.test(bound) ? null : bound;
+}
+
+export function isSpendingQuestion(text: string) {
+  return /^(?:how much (?:did i (?:spend|send|pay)|have i (?:sent|spent|paid))|(?:show (?:me )?)?my spending)(?: (?:today|yesterday|last (?:7|30) days|this month|last month))?[?.!]*$/i.test(text);
 }

@@ -43,16 +43,12 @@ export async function resolveSavedRecipient(params: {
   label: string;
   network?: string;
 }) {
-  const normalizedLabel = normalizeRecipientLookup(params.label);
+  const normalizedLabel = normalizeRecipientLabel(params.label);
   const network = params.network ?? ARC_TESTNET_NETWORK;
-  let matches = await prisma.savedRecipient.findMany({
+  const matches = await prisma.savedRecipient.findMany({
     where: {
       userId: params.userId,
-      normalizedLabel: {
-        in: Array.from(
-          new Set([normalizeRecipientLabel(params.label), normalizedLabel]),
-        ),
-      },
+      normalizedLabel,
       network,
       deletedAt: null,
     },
@@ -60,23 +56,8 @@ export async function resolveSavedRecipient(params: {
     take: 20,
   });
 
-  if (matches.length === 0 && normalizedLabel.length >= 3) {
-    matches = await prisma.savedRecipient.findMany({
-      where: {
-        userId: params.userId,
-        normalizedLabel: { contains: normalizedLabel },
-        network,
-        deletedAt: null,
-      },
-      orderBy: [{ isPreferred: "desc" }, { lastUsedAt: "desc" }, { updatedAt: "desc" }],
-      take: 20,
-    });
-  }
-
-  if (matches.length <= 1) return { status: matches.length ? "resolved" : "not_found", matches };
-  const preferred = matches.filter((recipient) => recipient.isPreferred);
-  if (preferred.length === 1) return { status: "resolved", matches: preferred };
-  return { status: "ambiguous", matches };
+  if (matches.length === 1) return { status: "resolved", matches };
+  return { status: matches.length ? "ambiguous" : "not_found", matches };
 }
 
 export async function saveRecipient(params: {

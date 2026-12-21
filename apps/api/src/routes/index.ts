@@ -3580,7 +3580,7 @@ export async function registerRoutes(app: FastifyInstance) {
       };
     }
     if (!isDamianModelConfigured()) {
-      return { available: false, reply: null };
+      return { available: false, reply: null, reason: "not_configured" };
     }
 
     const quotaWallet =
@@ -3605,7 +3605,8 @@ export async function registerRoutes(app: FastifyInstance) {
       personalizationEnabled: preferences.personalizationEnabled !== "false",
       memoryEnabled: preferences.memoryEnabled !== "false",
     });
-    return { available: Boolean(response), reply: response };
+    if (response && typeof response === "object") return { available: true, ...response };
+    return { available: Boolean(response), reply: response, reason: response ? undefined : "provider_unavailable" };
   });
 
   const serializeSavedRecipient = (recipient: {

@@ -1,4 +1,5 @@
 import type { ParseResult, TransactionDraft } from "./types";
+import { normalizeEdit, paymentEdit, recipientEdit } from "./conversation";
 import { validateAmountToken } from "./security";
 import { formatMicro, decimalToMicro } from "./multi-send";
 import {
@@ -59,16 +60,36 @@ export function parseTransactionFollowUp(
     !previous.recipient &&
     Boolean(previous.batch?.length) &&
     previous.batch!.every((recipient) => !recipient.name);
-  const accountBridgeRecipient = accountWalletPlaceholderFromText(text);
-  const bridgeRecipient = pendingBridgeRecipient
+  const standalone = /^(?:send|pay|transfer|swap|convert|exchange|bridge|move|route|split)\b/i.test(text);
+  const accountBridgeRecipient = standalone ? null : accountWalletPlaceholderFromText(text);
+  const bridgeRecipient = standalone ? null : pendingBridgeRecipient
     ? accountBridgeRecipient ??
       text.match(/0x[a-fA-F0-9]{40}(?![a-fA-F0-9])/)?.[0] ??
       null
     : pendingBridgeBatchRecipient
       ? accountBridgeRecipient
     : null;
-  const amountEdit = /^(?:(?:ok(?:ay)?|actually|instead|no),?\s+)?(?:make (?:it|that|the amount)|change (?:it|that|the amount) to|use|send|swap|bridge)\s+(\d+(?:\.\d+)?)(?:\s+(USDC|EURC))?(?:\s+instead)?$/i.exec(text);
+  const edit = normalizeEdit(text);
+  const recipient = recipientEdit(edit);
+  const details = paymentEdit(edit);
+  if (previous && !previous.batch?.length && (previous.action === "sendUSDC" || previous.action === "sendEURC") &&
+      (recipient || details)) {
+    const asset = (details?.asset ?? previous.asset) as "USDC" | "EURC";
+    const amount = details?.amount ?? previous.amount;
+    if (!validateAmountToken(amount)) return clarification("Please enter a positive amount up to 100 with at most six decimals.");
+    if (details?.network || (asset === "EURC" && previous.sourceChain && previous.sourceChain !== "Arc_Testnet"))
+      return clarification("Please restate the send with the final network, token, amount and recipient.");
+    const target = recipient ?? previous.recipient;
+    return { ok: true, preview: { ...freshDraft(previous), amount, asset, recipient: target,
+      action: asset === "USDC" ? "sendUSDC" : "sendEURC", totalAmount: undefined,
+      recipientIdentity: recipient ? undefined : previous.recipientIdentity,
+      steps: [{ id: "send", label: "Send payment", detail: asset + " to " + target, kind: "send" }] } };
+  }
+  const amountEdit = /^(?:make (?:it|that|the amount)|change (?:it|that|the amount) to|use|i meant|send|swap|bridge)\s+(\d+(?:\.\d+)?)(?:\s+(USDC|EURC))?$/i.exec(edit);
   if (amountEdit) {
+    if (/^bridge\b/i.test(edit) && previous?.action !== "bridgeUSDC") return clarification("Which source and destination networks should I bridge between?");
+    if (/^swap\b/i.test(edit) && !previous?.action.startsWith("swap")) return clarification("Which token should you receive?");
+    if (/^send\b/i.test(edit) && previous && !previous.action.startsWith("send")) return clarification("Who should receive it?");
     if (!previous) return clarification("Which payment should I change? State its amount, asset, and recipient or destination.");
     if (previous.bridgeOperationId || previous.bridgeBatchId) return clarification("A submitted bridge's amount can't be edited. Check its receipt before preparing a separate payment.");
     if (!validateAmountToken(amountEdit[1])) return clarification("Use a positive amount with up to six decimals, within the payment limit.");

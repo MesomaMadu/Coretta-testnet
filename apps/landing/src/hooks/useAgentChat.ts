@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 import { formatUnits } from "viem";
 import { parseUserIntent } from "@/lib/agent/intent-parser";
-import { selectPaymentInstruction, type PendingPaymentInstructions } from "@/lib/agent/payment-instructions";
+import { splitPaymentInstructions, selectPaymentInstruction, type PendingPaymentInstructions } from "@/lib/agent/payment-instructions";
 import { emailAddressQuestion } from "@/lib/agent/send-language";
-import { isPaymentCancellation } from "@/lib/agent/payment-language";
-import { advanceConversation, recoverConversation, type Working } from "@/lib/agent/conversation";
+import { isPaymentCancellation, isPaymentDiscussion, paymentPause } from "@/lib/agent/payment-language";
+import { advanceConversation, checkpointDraft, recoverCheckedDraft, normalizeInformalSend, type Working } from "@/lib/agent/conversation";
 import { insightTopic, marketBrief, type Market } from "@/lib/remittance-intelligence";
 import { chartCaption, parseChart } from "@/lib/agent/token-chart";
 import { pricePreference, parsePrice, priceAnswer, unavailablePrice, type PriceContext, type PriceResult } from "@/lib/agent/token-price";
@@ -26,14 +26,14 @@ import {
 } from "@/lib/agent/follow-up";
 import { TRANSACTION_DELAY_NOTICE_MS } from "@/lib/agent/execution-delay";
 import { allocateEqualAmounts, assessBatchRisk } from "@/lib/agent/multi-send";
-import { parseDamianHistoryQuery } from "@/lib/agent/history-query";
+import { parseDamianHistoryQuery, historyPeriod as getHistoryPeriod, isSpendingQuestion, referencesPreviousRecipient, bindPreviousRecipient } from "@/lib/agent/history-query";
 import {
   answerDamianProductQuestion,
   formatDamianRouteAnswer,
   isDamianRouteQuestion,
   type DamianBridgeDestination,
 } from "@/lib/agent/capabilities";
-import { buildLockedPreview, verifyPreviewIntegrity } from "@/lib/agent/preview-lock";
+import { buildLockedPreview, verifyPreviewIntegrity, isFreshDraft, previewExpiry } from "@/lib/agent/preview-lock";
 import {
   composeDamianResponse,
   inferDamianResponseLength,
@@ -65,6 +65,12 @@ import {
   type AccountWalletBindings,
   type AccountWalletPlaceholder,
 } from "@/lib/agent/wallet-recipient";
+
+function matchesSavedAddress(label: string, matches: Array<{ label: string; address: string }>) {
+  const normalize = (value: string) => value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  return matches.length === 1 && normalize(matches[0].label) === normalize(label) &&
+    /^0x[a-f\d]{40}$/i.test(matches[0].address);
+}
 
 const ONBOARDING_GREETING =
   "Welcome to Coretta.\nConnect your wallet or sign in to begin.";
@@ -139,12 +145,15 @@ export function useAgentChat(greeting?: string) {
   const [pendingRecipientSave, setPendingRecipientSave] =
     useState<PendingRecipientSave | null>(null);
   const lockedRef = useRef<TransactionPreview | null>(null);
-  const pendingDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
+  const pendingDraftRef = useRef<{ draft: TransactionDraft; updated: number; token: string | null } | null>(null);
   const workingRef = useRef<Working | undefined>(undefined);
   const marketRef = useRef<{context: PriceContext; epoch:number; token:ReturnType<typeof getApiToken>} | null>(null);
-  const paymentInstructionsRef = useRef<(PendingPaymentInstructions & { token: string | null; epoch: number }) | null>(null);
-  const lastFailedDraftRef = useRef<{ draft: TransactionDraft; token: string | null } | null>(null);
-  const lastTerminalWasFailureRef = useRef(false);
+  const paymentInstructionsRef = useRef<(PendingPaymentInstructions & { updated: number; token: string | null; epoch: number }) | null>(null);
+  const lastFailedDraftRef = useRef<{ draft: TransactionDraft; updated: number; token: string | null } | null>(null);
+  const suggestionRef = useRef<{ instruction: string; epoch: number; token: string; updated: number } | null>(null);
+  const checkpointValid = useRef(true);
+  const confirmingRef = useRef<string | null>(null);
+  const lockedSessionRef = useRef<string | null>(null);
   const intentEpochRef = useRef(0);
   const conversationIdRef = useRef<string | null>(null);
   const conversationEpochRef = useRef(0);
@@ -157,13 +166,25 @@ export function useAgentChat(greeting?: string) {
   const incomingRefreshRef = useRef(false);
   const approvalDecisionsRef = useRef(new Set<string>());
 
+  useEffect(() => {
+    if (!preview) return;
+    const timer = setTimeout(() => {
+      if (lockedRef.current !== preview || confirmingRef.current === preview.id) return;
+      lockedRef.current = null;
+      pendingDraftRef.current = null;
+      setPreview(null);
+      setPhase("idle");
+      setMessages(current => [...current, msg("assistant", "That preview expired. Please request a fresh one before confirming.")]);
+    }, Math.max(0, previewExpiry(preview) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [preview]);
+
   const resetSession = useCallback(() => {
     paymentInstructionsRef.current = null;
     conversationEpochRef.current += 1;
     pendingDraftRef.current = null;
     workingRef.current = undefined;
     lastFailedDraftRef.current = null;
-    lastTerminalWasFailureRef.current = false;
     intentEpochRef.current += 1;
     setMessages([msg("assistant", ONBOARDING_GREETING)]);
     setPhase("idle");
@@ -208,7 +229,6 @@ export function useAgentChat(greeting?: string) {
       if (conversationIdRef.current || greetedRef.current) return;
       pendingDraftRef.current = null;
       lastFailedDraftRef.current = null;
-      lastTerminalWasFailureRef.current = false;
       intentEpochRef.current += 1;
       const detail = (e as CustomEvent<{ message: string }>).detail;
       if (!detail?.message) return;
@@ -308,11 +328,14 @@ export function useAgentChat(greeting?: string) {
     if (executionsInFlight > 0) return;
     paymentInstructionsRef.current = null;
     const epoch = ++conversationEpochRef.current;
+    setPendingRecipientSave(null);
+    lockedRef.current = null;
+    setPreview(null);
     const token = getApiToken();
     pendingDraftRef.current = null;
     workingRef.current = undefined;
     lastFailedDraftRef.current = null;
-    intentEpochRef.current += 1;
+    const openingIntent = ++intentEpochRef.current;
     const response = await apiFetch<{
       conversation: { id: string; title: string; status: "ACTIVE" | "ARCHIVED" };
       messages: Array<{
@@ -322,13 +345,13 @@ export function useAgentChat(greeting?: string) {
         createdAt: string;
       }>;
     }>(`/v1/ai/conversations/${id}/messages`);
-    if (conversationEpochRef.current !== epoch || getApiToken() !== token) return;
+    if (conversationEpochRef.current !== epoch || intentEpochRef.current !== openingIntent || getApiToken() !== token) return;
     if (response.conversation.status === "ARCHIVED") {
       await apiFetch(`/v1/ai/conversations/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ status: "ACTIVE" }),
       });
-      if (conversationEpochRef.current !== epoch || getApiToken() !== token) return;
+      if (conversationEpochRef.current !== epoch || intentEpochRef.current !== openingIntent || getApiToken() !== token) return;
       setConversations((current) =>
         current.map((item) =>
           item.id === id ? { ...item, status: "ACTIVE" as const } : item,
@@ -338,7 +361,7 @@ export function useAgentChat(greeting?: string) {
     setConversationId(response.conversation.id);
     conversationIdRef.current = response.conversation.id;
     workingRef.current = memoryEnabled && response.conversation.status === "ACTIVE"
-      ? recoverConversation(response.messages) : undefined;
+      ? recoverCheckedDraft(id, response.messages) : undefined;
     setMessages(
       response.messages.length
         ? response.messages.map((message) => ({
@@ -364,8 +387,8 @@ export function useAgentChat(greeting?: string) {
     pendingDraftRef.current = null;
     workingRef.current = undefined;
     lastFailedDraftRef.current = null;
-    lastTerminalWasFailureRef.current = false;
     intentEpochRef.current += 1;
+    setPendingRecipientSave(null);
     setConversationId(null);
     conversationIdRef.current = null;
     conversationCreatePromiseRef.current = null;
@@ -426,7 +449,7 @@ export function useAgentChat(greeting?: string) {
             initialIntent === intentEpochRef.current && active.messages.length) {
           conversationIdRef.current = active.conversation.id;
           setConversationId(active.conversation.id);
-          workingRef.current = recoverConversation(active.messages);
+          workingRef.current = recoverCheckedDraft(active.conversation.id, active.messages);
           setMessages(active.messages.map(m => ({ id: "history_" + m.id, serverId: m.id, role: m.role,
             content: m.content, timestamp: Date.parse(m.createdAt), delivery: "sent" as const })));
         }
@@ -622,21 +645,50 @@ export function useAgentChat(greeting?: string) {
     const market = marketRef.current;
     marketRef.current = null;
     const epoch = conversationEpochRef.current;
+    const suggestion = suggestionRef.current;
+    suggestionRef.current = null;
+    const wantsSuggestion = /^(?:please )?preview (?:that|it|the suggestion)[.!]*$/i.test(trimmed);
+    const suggested = wantsSuggestion && suggestion?.epoch === epoch && suggestion.token === sessionToken &&
+      isFreshDraft(suggestion.updated) ? suggestion.instruction : undefined;
     const prior = market && market.epoch === epoch && market.token === sessionToken ? market.context : undefined;
     const preference = pricePreference(trimmed, prior && Date.now()-prior.updated < 600000 ? prior : undefined);
-    const price = parsePrice(preference.text, prior);
+    const turn = advanceConversation(trimmed, workingRef.current);
+    const wasWorking = Boolean(workingRef.current);
+    const retryRequested = isTransactionRetryRequest(trimmed);
+    const cancelled = isPaymentCancellation(trimmed);
+    const price = turn.question || turn.instruction || wantsSuggestion || retryRequested ||
+      (cancelled && !prior?.suggested) ? null : parsePrice(preference.text, prior);
+    if (!retryRequested) {
+      lastFailedDraftRef.current = null;
+    }
+    if (pendingDraftRef.current && !isFreshDraft(pendingDraftRef.current.updated)) pendingDraftRef.current = null;
+    if (paymentInstructionsRef.current && !isFreshDraft(paymentInstructionsRef.current.updated)) paymentInstructionsRef.current = null;
     const instructionList = paymentInstructionsRef.current;
     const instructionSelection = !instructionList && workingRef.current && /^\d+$/.test(trimmed) ? null : selectPaymentInstruction(trimmed,
       instructionList?.token === sessionToken && instructionList.epoch === conversationEpochRef.current ? instructionList : null);
-    const turn = advanceConversation(trimmed, workingRef.current);
-    const completedInstruction = turn.instruction;
-    const requestIsCurrent = () => intentEpochRef.current === requestEpoch && getApiToken() === sessionToken;
+    if (!workingRef.current) checkpointValid.current = true;
+    const completedInstruction = suggested ?? turn.instruction;
+    const requestIsCurrent = () => intentEpochRef.current === requestEpoch &&
+      getApiToken() === sessionToken && conversationEpochRef.current === epoch;
+    checkpointDraft(conversationIdRef.current);
+    const declinesSpelling = Boolean(prior?.suggested && typeof price === "string" &&
+      /^(?:no|nope)[.!?]*$/i.test(trimmed) && !wasWorking && !pendingDraftRef.current);
+    if (!declinesSpelling && (cancelled || paymentPause(trimmed))) {
+      pendingDraftRef.current = null;
+      paymentInstructionsRef.current = null;
+      workingRef.current = undefined;
+    }
     const responseLength = inferDamianResponseLength(trimmed);
     responseLengthRef.current = responseLength;
 
     const userLocal = { ...msg("user", trimmed), delivery: "sending" as const };
     setMessages((m) => [...m, userLocal]);
     void persistMessage("user", trimmed, userLocal.id).then((serverId) => {
+      if (requestIsCurrent()) {
+        if (!serverId) checkpointValid.current = false;
+        if (serverId && turn.state && !instructionSelection && checkpointValid.current)
+          checkpointDraft(conversationIdRef.current, serverId);
+      }
       setMessages((m) =>
         m.map((x) =>
           x.id === userLocal.id
@@ -658,7 +710,6 @@ export function useAgentChat(greeting?: string) {
       return;
     }
 
-    await new Promise((r) => setTimeout(r, 400));
     if (!requestIsCurrent()) return;
 
     if (!price && instructionSelection && "message" in instructionSelection) {
@@ -677,9 +728,10 @@ export function useAgentChat(greeting?: string) {
       void persistMessage("assistant", content, reply.id);
       setPhase("idle");
     };
+    if (wantsSuggestion && !suggested) return answer("There’s no current suggestion to preview. Please state the payment details.");
     // A negative reply to a spelling suggestion isn't a payment cancellation.
-    if (prior?.suggested && typeof price === "string" && /^(?:no|nope)[.!?]*$/i.test(trimmed)) return answer(price);
-    if (isPaymentCancellation(trimmed) && (!pendingRecipientSave || !/^(?:no|nope|cancel|never mind)[.!]?$/i.test(trimmed))) {
+    if (declinesSpelling && typeof price === "string") return answer(price);
+    if (cancelled && (!pendingRecipientSave || !/^(?:no|nope|cancel|never mind)[.!]?$/i.test(trimmed))) {
       paymentInstructionsRef.current = null;
       pendingDraftRef.current = null;
       workingRef.current = undefined;
@@ -715,8 +767,12 @@ export function useAgentChat(greeting?: string) {
       }
     }
     if (!instructionSelection) workingRef.current = turn.state;
-    if (turn.state?.clarification && !instructionSelection) pendingDraftRef.current = null;
+    if (turn.state?.clarification && !instructionSelection) {
+      pendingDraftRef.current = null;
+      paymentInstructionsRef.current = null;
+    }
     if (turn.question && !instructionSelection) {
+      setPendingRecipientSave(null);
       pendingDraftRef.current = null;
       lastFailedDraftRef.current = null;
       paymentInstructionsRef.current = null;
@@ -760,7 +816,10 @@ export function useAgentChat(greeting?: string) {
     const affirmative = /^(?:yes|yeah|yep|sure|okay|ok|confirm|save it)[.!]?$/i.test(trimmed);
     const negative = /^(?:no|nope|cancel|never mind|don't save it)[.!]?$/i.test(trimmed);
 
-    if (pendingRecipientSave) {
+    const startsPayment = Boolean(completedInstruction || instructionSelection ||
+      /^(?:send|transfer|pay|swap|bridge|move|convert|exchange|split|remit|forward)\b/i.test(normalizeInformalSend(trimmed)));
+    if (startsPayment) setPendingRecipientSave(null);
+    if (pendingRecipientSave && !startsPayment) {
       if (negative) {
         setPendingRecipientSave(null);
         const content = "Okay, I won't save that address.";
@@ -930,7 +989,7 @@ export function useAgentChat(greeting?: string) {
         }>("/v1/ai/saved-recipients/resolve", {
           method: "POST",
           body: JSON.stringify({
-            label: savedRecipientQuestion[1].trim(),
+            label: savedRecipientQuestion[1].trim().replace(/(?:['’]s)?\s+(?:wallet|address)$/i, ""),
             network: "arc-testnet",
           }),
         });
@@ -1112,7 +1171,8 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
-    if (/\b(email|otp|code|arrive|receive|didn't get|no code)\b/i.test(trimmed)) {
+    if (/\b(?:otp|verification code|login code|sign[- ]?in code|email delivery|email status|no code|(?:didn['’]t|did not|haven['’]t) (?:get|receive) (?:my |the |an )?(?:email|code))\b/i.test(trimmed)
+        && !/\b(?:usdc|eurc|send|transfer|swap|bridge)\b/i.test(trimmed)) {
       try {
         const status = await apiFetch<{
           configured: boolean;
@@ -1139,7 +1199,7 @@ export function useAgentChat(greeting?: string) {
       } catch {
         const a = msg(
           "assistant",
-          "Email Delivery Status\n\nProvider: Not Configured\nReason: EMAIL_PROVIDER_API_KEY is not set in backend environment (.env). In development mode, check server logs or dev output for OTP code."
+          "I couldn't check email delivery right now. Please try again shortly."
         );
         setMessages((m) => [...m, a]);
         setPhase("idle");
@@ -1147,7 +1207,7 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
-    if (/\b(sponsorship|quota|limit|remaining|how many|how much|ai requests|otp requests|transfers left|transfers remaining)\b/i.test(trimmed)) {
+    if (/\b(sponsorship|quota|limit|remaining|how many|ai requests|otp requests|transfers left|transfers remaining)\b/i.test(trimmed)) {
       try {
         const usagePath = address
           ? `/v1/user/usage?walletAddress=${encodeURIComponent(address)}`
@@ -1210,31 +1270,21 @@ export function useAgentChat(greeting?: string) {
 
     let intentInput = instructionSelection && "instruction" in instructionSelection
       ? instructionSelection.instruction : completedInstruction ?? trimmed;
-    const referencesPreviousAddress =
-      /\b(same|previous|last)\s+(?:recipient|address)\b/i.test(trimmed) ||
-      /\baddress\s+i\s+used\s+(?:last time|before|yesterday)\b/i.test(trimmed);
-    const asksHistoryQuestion =
-      referencesPreviousAddress ||
+    const normalized = normalizeInformalSend(intentInput);
+    const referencesPreviousAddress = referencesPreviousRecipient(intentInput);
+    const requestsPreviousAddressSend = referencesPreviousAddress && !isPaymentDiscussion(intentInput) &&
+      !paymentPause(intentInput) && /^(?:send|transfer|pay|swap|convert|exchange|bridge|move|route|remit|forward)\b/i.test(normalized);
+    // Keep independent actions intact. Resolve a historical reference only when
+    // its own action is selected, never by synthesizing a new payment.
+    const asksHistoryQuestion = !retryRequested && !splitPaymentInstructions(normalized) && (
+      (referencesPreviousAddress && (requestsPreviousAddressSend || !/\b(?:send|transfer|pay|swap|bridge)\b/i.test(intentInput))) ||
       /\b(last|previous)\s+(?:successful|settled)?\s*(?:transfer|transaction)\b/i.test(trimmed) ||
       /\bwho\s+did\s+i\s+(?:send|pay)\b/i.test(trimmed) ||
-      /\bwhat\s+address\s+did\s+i\s+(?:send|pay)\b/i.test(trimmed);
-    const requestsPreviousAddressSend =
-      /\b(send|transfer|pay)\b/i.test(trimmed) && referencesPreviousAddress;
-    const historyPeriod = /\byesterday\b/i.test(trimmed)
-      ? "yesterday"
-      : /\blast\s+7\s+days\b/i.test(trimmed)
-        ? "last_7_days"
-        : /\blast\s+30\s+days\b/i.test(trimmed)
-          ? "last_30_days"
-          : /\bthis\s+month\b/i.test(trimmed)
-            ? "this_month"
-            : /\blast\s+month\b/i.test(trimmed)
-              ? "last_month"
-              : /\btoday\b/i.test(trimmed)
-                ? "today"
-                : undefined;
+      /\bwhat\s+address\s+did\s+i\s+(?:send|pay)\b/i.test(trimmed));
+    const historyPeriod = getHistoryPeriod(requestsPreviousAddressSend ? normalized : trimmed);
 
-    if (/^(?:how much (?:did i (?:spend|send|pay)|have i (?:sent|spent|paid))|(?:show )?my spending) (?:today|yesterday|last (?:7|30) days|this month|last month)[?.!]*$/i.test(trimmed)) {
+    if (isSpendingQuestion(trimmed)) {
+      if (!historyPeriod) return answer("Which period should I check for spending, today, yesterday, this month, last month or the last 7 or 30 days?");
       if (!transactionHistoryEnabled) return answer("Enable transaction history in Settings to check settled transfers.");
       try {
         const summary = await apiFetch<{ totals: Array<{ amount: string; asset: string }> }>("/v1/ai/transactions/summary", {
@@ -1246,6 +1296,7 @@ export function useAgentChat(greeting?: string) {
       } catch { return answer("I couldn't verify your settled transfers for that period."); }
     }
     if (asksHistoryQuestion) {
+      if (requestsPreviousAddressSend) pendingDraftRef.current = null;
       if (!transactionHistoryEnabled) {
         const content = composeDamianResponse(
           { event: "history_permission_required" },
@@ -1277,6 +1328,7 @@ export function useAgentChat(greeting?: string) {
             historyPeriod ? `&period=${historyPeriod}` : ""
           }`,
         );
+        if (!requestIsCurrent()) return;
         const transfer = response.transfer;
         if (!transfer?.destinationAddress) {
           const content = composeDamianResponse(
@@ -1290,17 +1342,10 @@ export function useAgentChat(greeting?: string) {
           return;
         }
         if (requestsPreviousAddressSend) {
-          const amount = trimmed.match(/(\d+(?:\.\d{1,6})?)/)?.[1];
-          const asset = trimmed.match(/\b(USDC|EURC)\b/i)?.[1]?.toUpperCase();
-          if (!amount) {
-            const content = `Your last settled destination was ${transfer.destinationAddress}. How much should I send?`;
-            const a = msg("assistant", content);
-            setMessages((m) => [...m, a]);
-            void persistMessage("assistant", content, a.id);
-            setPhase("idle");
-            return;
-          }
-          intentInput = `Send ${amount} ${asset ?? transfer.asset} to ${transfer.destinationAddress}`;
+          const bound = bindPreviousRecipient(normalized, transfer.destinationAddress);
+          if (transfer.direction !== "sent" || !["SETTLED", "INCLUDED"].includes(transfer.state) || !bound)
+            return answer("I couldn't verify one settled outgoing destination. Please give the full address.");
+          intentInput = bound;
         } else {
           const content = composeDamianResponse(
             { event: "history_list", items: [transfer] },
@@ -1380,7 +1425,7 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
-    const historyQuery = parseDamianHistoryQuery(trimmed);
+    const historyQuery = retryRequested ? null : parseDamianHistoryQuery(trimmed);
     if (historyQuery) {
       if (!transactionHistoryEnabled) {
         const content = composeDamianResponse(
@@ -1450,17 +1495,18 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
-    const retryRequested = isTransactionRetryRequest(trimmed);
-    const explicitlyFailedRetry = /\bfailed\b/i.test(trimmed);
     const failedDraft =
       lastFailedDraftRef.current?.token === sessionToken &&
-      (lastTerminalWasFailureRef.current || explicitlyFailedRetry)
+      isFreshDraft(lastFailedDraftRef.current.updated)
         ? lastFailedDraftRef.current.draft
         : null;
     const previous = retryRequested
       ? failedDraft
       : activePendingDraft;
-    const result = parseUserIntent(intentInput, previous);
+    if (!requestIsCurrent()) return;
+    const result = parseUserIntent(intentInput, instructionSelection || completedInstruction ? null : previous);
+    if (!result.ok && !result.draft && !isPaymentDiscussion(trimmed) && !retryRequested)
+      pendingDraftRef.current = null;
     if (instructionSelection && "instruction" in instructionSelection && paymentInstructionsRef.current) {
       paymentInstructionsRef.current.selectedIndex = instructionSelection.index;
     }
@@ -1468,20 +1514,20 @@ export function useAgentChat(greeting?: string) {
       if (result.instructions) {
         pendingDraftRef.current = null;
         paymentInstructionsRef.current = {
-          instructions: result.instructions, submittedIndices: [],
+          updated: Date.now(), instructions: result.instructions, submittedIndices: [],
           token: sessionToken, epoch: conversationEpochRef.current,
         };
       }
       if (result.draft) {
         pendingDraftRef.current = {
-          draft: structuredClone(result.draft),
+          updated: Date.now(), draft: structuredClone(result.draft),
           token: sessionToken,
         };
       }
       let content = result.message;
       if (result.reason !== "blocked" && !result.requiresClarification && getApiToken()) {
         try {
-          const response = await apiFetch<{ available: boolean; reply: string | null }>(
+          const response = await apiFetch<{ available: boolean; reply: string | null; reason?: string; suggestion?: string }>(
             "/v1/ai/respond",
             {
               method: "POST",
@@ -1489,9 +1535,19 @@ export function useAgentChat(greeting?: string) {
             },
           );
           if (!requestIsCurrent()) return;
-          if (response.available && response.reply) content = response.reply;
-        } catch {
-          // Keep the local, deterministic response when the optional model is unavailable.
+          if (response.available && response.reply) {
+            content = response.reply;
+            // A suggestion is single-use. Only the user's next explicit preview
+            // request can route it through the normal parser and all checks.
+            if (sessionToken && response.suggestion && parseUserIntent(response.suggestion).ok) {
+              suggestionRef.current = { instruction: response.suggestion, token: sessionToken, epoch, updated: Date.now() };
+            }
+          }
+          else if (response.reason !== "not_configured") content = "Damian’s language service is temporarily unavailable. " + content;
+        } catch (error) {
+          content = error instanceof ApiError && error.status === 429
+            ? "You've reached today's Damian request limit. " + content
+            : "Damian’s language service is temporarily unavailable. " + content;
         }
       }
       if (!requestIsCurrent()) return;
@@ -1518,8 +1574,9 @@ export function useAgentChat(greeting?: string) {
     const previewBase = { ...result.preview };
     if (!requestIsCurrent()) return;
     // A new standalone payment replaces the list. Corrections and selected parts retain it.
-    if (!instructionSelection && !completedInstruction && parseUserIntent(intentInput).ok) paymentInstructionsRef.current = null;
-    pendingDraftRef.current = { draft: structuredClone(result.preview), token: sessionToken };
+    if (!instructionSelection && (suggested || (!completedInstruction && parseUserIntent(intentInput).ok))) paymentInstructionsRef.current = null;
+    const editableDraft = structuredClone(result.preview);
+    pendingDraftRef.current = null;
     const preparingContent = composeDamianResponse(
       {
         event: "transaction_preparing",
@@ -1538,8 +1595,8 @@ export function useAgentChat(greeting?: string) {
     setMessages((messages) => [...messages, preparingMessage]);
     void persistMessage("assistant", preparingContent, preparingMessage.id);
 
-    const recipientLooksLikeAddress = /0x[a-fA-F0-9]{40}/.test(previewBase.recipient);
-    const recipientLooksLikeEmail = /[\w.+-]+@[\w.-]+\.\w+/.test(previewBase.recipient);
+    const recipientLooksLikeAddress = /^0x[a-fA-F0-9]{40}$/.test(previewBase.recipient);
+    const recipientLooksLikeEmail = /^[\w.+-]+@[\w.-]+\.\w+$/.test(previewBase.recipient);
     const recipientIsPlaceholder = previewBase.recipient.startsWith("__BOUND_");
     const isSend =
       previewBase.action === "sendUSDC" ||
@@ -1659,8 +1716,9 @@ export function useAgentChat(greeting?: string) {
           setPhase("idle");
           return;
         }
-        const recipient = resolution.matches[0];
-        previewBase.recipient = `${recipient.label}, ${recipient.address}`;
+        if (resolution.status !== "resolved" || !matchesSavedAddress(previewBase.recipient, resolution.matches))
+          return answer("I couldn't verify an exact saved contact. Please enter the full wallet address.");
+        previewBase.recipient = resolution.matches[0].address;
       } catch {
         const content = "I couldn't resolve that saved recipient right now.";
         const a = msg("assistant", content);
@@ -1695,8 +1753,9 @@ export function useAgentChat(greeting?: string) {
         }>("/v1/ai/saved-recipients/resolve", {
           method: "POST",
           body: JSON.stringify({ label: entry.name, network: "arc-testnet" }),
-        });
-        if (resolution.status !== "resolved" || resolution.matches.length !== 1) {
+        }).catch(() => null);
+        if (!requestIsCurrent()) return;
+        if (!resolution || resolution.status !== "resolved" || !matchesSavedAddress(entry.name, resolution.matches)) {
           const content = `I couldn't resolve ${entry.name} to one saved address. Use the exact full address or email before I prepare this plan.`;
           const a = msg("assistant", content);
           setMessages((m) => [...m, a]);
@@ -1814,13 +1873,17 @@ export function useAgentChat(greeting?: string) {
       }
     }
 
+    if (!requestIsCurrent()) return;
     const riskGroups = new Map<string, string[]>();
     for (const entry of previewBase.batch ?? []) {
-      if (entry.identityType !== "address") continue;
+      const wallet = entry.identityType === "email" ? entry.displayAddress : entry.name;
+      if (!wallet || !/^0x[a-f\d]{40}$/i.test(wallet)) return answer("I couldn't verify every wallet in this plan. No preview was created.");
       const chain =
         entry.destinationChain ?? previewBase.destinationChain ?? "Arc_Testnet";
       const addresses = riskGroups.get(chain) ?? [];
-      addresses.push(entry.name);
+      if (addresses.some(address => address.toLowerCase() === wallet.toLowerCase()))
+        return answer("Two recipients resolve to the same wallet on this network. Please combine those amounts.");
+      addresses.push(wallet);
       riskGroups.set(chain, addresses);
     }
     if (/^0x[a-fA-F0-9]{40}$/.test(previewBase.recipient)) {
@@ -1878,6 +1941,8 @@ export function useAgentChat(greeting?: string) {
           method: "POST", body: JSON.stringify({ chain: previewBase.sourceChain, asset: previewBase.asset, amount: previewBase.amount,
             recipient: previewBase.recipientIdentity ?? previewBase.recipient }),
         });
+        if (quote.recipientAddress.toLowerCase() !== previewBase.recipient.toLowerCase())
+          return answer("The quoted wallet changed during verification. Please request a fresh preview.");
         previewBase.recipient = quote.recipientAddress;
         previewBase.sendQuoteToken = quote.quoteToken;
         previewBase.quoteExpiresAt = quote.expiresAt;
@@ -1939,12 +2004,13 @@ export function useAgentChat(greeting?: string) {
                 }),
           }),
         });
-        if (estimate.totalAmount) {
-          previewBase.amount = estimate.totalAmount;
-          previewBase.totalAmount = estimate.totalAmount;
-        }
+        if (estimate.totalAmount && decimalToMicro(estimate.totalAmount) !== decimalToMicro(previewBase.amount))
+          return answer("The estimated total differs from the requested amount. No bridge preview was created.");
+        if (previewBase.batch && estimate.legs?.length !== previewBase.batch.length)
+          return answer("I couldn't verify an estimate for every bridge leg. No preview was created.");
         previewBase.bridgeQuoteToken = estimate.quoteToken;
-        previewBase.quoteExpiresAt = estimate.expiresAt ?? estimate.legs?.[0]?.expiresAt;
+        previewBase.quoteExpiresAt = [estimate.expiresAt, ...(estimate.legs ?? []).map(leg => leg.expiresAt)]
+          .filter((time): time is string => Boolean(time)).sort((a,b) => Date.parse(a) - Date.parse(b))[0];
         if (previewBase.batch && estimate.legs) {
           previewBase.batch = previewBase.batch.map((recipient, index) => ({ ...recipient, quoteToken: estimate.legs?.[index]?.quoteToken }));
         }
@@ -2083,6 +2149,8 @@ export function useAgentChat(greeting?: string) {
         previewBase.estimatedBridgeFee = estimate.feeTotal;
         previewBase.transactionFee = `${estimate.feeDisplay ?? `${estimate.feeTotal} USDC`} estimated`;
         previewBase.bridgeQuoteToken = estimate.quoteToken;
+        if (estimate.expiresAt && (!previewBase.quoteExpiresAt || Date.parse(estimate.expiresAt) < Date.parse(previewBase.quoteExpiresAt)))
+          previewBase.quoteExpiresAt = estimate.expiresAt;
         previewBase.quotedAt = estimate.quotedAt;
       } catch (error) {
         const content =
@@ -2100,6 +2168,9 @@ export function useAgentChat(greeting?: string) {
     if (!requestIsCurrent()) return;
     const locked = await buildLockedPreview(previewBase);
     if (!requestIsCurrent()) return;
+    if (!(Date.now() < previewExpiry(locked))) return answer("The quote expired. Please request a fresh preview.");
+    pendingDraftRef.current = { updated: locked.createdAt, draft: editableDraft, token: sessionToken };
+    lockedSessionRef.current = sessionToken;
     lockedRef.current = locked;
     setPreview(locked);
     setPhase("preview");
@@ -2165,18 +2236,21 @@ export function useAgentChat(greeting?: string) {
     executionsInFlight,
   ]);
 
-  const confirmAndSign = useCallback(async (requiresWalletSignature = true) => {
+  const confirmAndSign = useCallback(async (expectedId: string, requiresWalletSignature = true) => {
     const current = lockedRef.current;
-    if (!current) return false;
+    if (!current || current.id !== expectedId || confirmingRef.current === expectedId ||
+        getApiToken() !== lockedSessionRef.current) return false;
 
     const valid = await verifyPreviewIntegrity(current);
+    if (lockedRef.current !== current || confirmingRef.current === expectedId || getApiToken() !== lockedSessionRef.current) return false;
     if (!valid) {
+      pendingDraftRef.current = null;
       setPhase("error");
       setMessages((m) => [
         ...m,
         msg(
           "assistant",
-          "Preview integrity check failed. Please ask again to generate a new preview.",
+          "This preview has expired or changed. Please ask again to generate a new preview.",
         ),
       ]);
       setPreview(null);
@@ -2184,6 +2258,8 @@ export function useAgentChat(greeting?: string) {
       return false;
     }
 
+    confirmingRef.current = expectedId;
+    checkpointDraft(conversationIdRef.current);
     setPhase(requiresWalletSignature ? "awaiting_signature" : "executing");
     return true;
   }, []);
@@ -2277,15 +2353,15 @@ export function useAgentChat(greeting?: string) {
     ) {
       const { id: _id, previewHash: _hash, createdAt: _createdAt, ...draft } = completedPreview;
       lastFailedDraftRef.current = {
+        updated: Date.now(),
         draft: {
           ...structuredClone(draft),
           bridgeBatchId: settlement.bridgeBatchId,
         },
         token: getApiToken(),
       };
-      lastTerminalWasFailureRef.current = true;
     } else {
-      lastTerminalWasFailureRef.current = false;
+      lastFailedDraftRef.current = null;
     }
     if (executionDelayTimerRef.current) {
       clearTimeout(executionDelayTimerRef.current);
@@ -2302,14 +2378,14 @@ export function useAgentChat(greeting?: string) {
         status:
           settlement?.outcome === "partial"
             ? "partial"
-            : settlement?.outcome === "settled" || txHash
+            : settlement?.outcome === "settled" || (!settlement?.outcome && txHash)
               ? "settled"
               : "pending",
         asset: lockedRef.current?.asset ?? "USDC",
         amount: lockedRef.current?.amount ?? "0",
         recipient: lockedRef.current?.recipient ?? "",
         txHash,
-        network: "Arc Testnet",
+        network: completedPreview?.network ?? "Unknown",
         timestamp: Date.now(),
         failureReason: partialSummary,
       });
@@ -2393,7 +2469,8 @@ export function useAgentChat(greeting?: string) {
     },
   ) => {
     const failedPreview = lockedRef.current;
-    if (failedPreview) {
+    lastFailedDraftRef.current = null;
+    if (failedPreview && (!txHash || recovery?.bridgeOperationId || recovery?.bridgeBatchId || recovery?.bridgeOnly)) {
       const { id: _id, previewHash: _hash, createdAt: _createdAt, ...draft } = failedPreview;
       const retryDraft =
         recovery?.bridgeOnly && draft.action === "swapAndBridge"
@@ -2411,6 +2488,7 @@ export function useAgentChat(greeting?: string) {
             }
           : draft;
       lastFailedDraftRef.current = {
+        updated: Date.now(),
         draft: {
           ...structuredClone(retryDraft),
           ...(recovery?.bridgeOperationId
@@ -2422,7 +2500,6 @@ export function useAgentChat(greeting?: string) {
         },
         token: getApiToken(),
       };
-      lastTerminalWasFailureRef.current = true;
     }
     if (executionDelayTimerRef.current) {
       clearTimeout(executionDelayTimerRef.current);
@@ -2437,7 +2514,7 @@ export function useAgentChat(greeting?: string) {
       amount: lockedRef.current?.amount ?? "0",
       recipient: lockedRef.current?.recipient ?? "",
       txHash,
-      network: "Arc Testnet",
+      network: failedPreview?.network ?? "Unknown",
       timestamp: Date.now(),
       failureReason: reason,
     });
@@ -2466,6 +2543,10 @@ export function useAgentChat(greeting?: string) {
   }, [persistMessage, updateTxCard]);
 
   const cancelPreview = useCallback(() => {
+    if (executionsInFlight > 0) return;
+    suggestionRef.current = null;
+    checkpointDraft(conversationIdRef.current);
+    lastFailedDraftRef.current = null;
     paymentInstructionsRef.current = null;
     workingRef.current = undefined;
     pendingDraftRef.current = null;
@@ -2491,7 +2572,7 @@ export function useAgentChat(greeting?: string) {
     const cancelledMessage = msg("assistant", content);
     setMessages((messages) => [...messages, cancelledMessage]);
     void persistMessage("assistant", content, cancelledMessage.id);
-  }, [persistMessage]);
+  }, [persistMessage, executionsInFlight]);
 
   return {
     messages,

@@ -45,7 +45,8 @@ test("every invalid leg stops the batch, with names, emails and amounts preserve
   assert.equal(checked, 700);
   for (const tail of ["or bob@example.com", "instead of bob@example.com", "for lunch", "for rent and groceries", "and 1 EURC to Bob", "and Bob, 5 to Dan", "and ada@example.com"])
     assert.equal(parseUserIntent("send 5 USDC to ada@example.com " + tail).ok, false, tail);
-  const equal = parseUserIntent("send 5 USDC to ada@example.com and John and bob@example.com");
+  assert.equal(parseUserIntent("send 5 USDC to ada@example.com and John and bob@example.com").ok, false);
+  const equal = parseUserIntent("send 5 USDC each to ada@example.com and John and bob@example.com");
   assert.ok(equal.ok);
   assert.deepEqual(equal.preview.batch?.map(x => x.name), ["ada@example.com", "John", "bob@example.com"]);
 });

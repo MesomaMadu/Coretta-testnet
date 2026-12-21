@@ -65,6 +65,7 @@ export async function searchUserTransfers(params: {
   since?: Date;
   until?: Date;
   destinationAddresses?: string[];
+  latestSettlement?: boolean;
   asset?: "USDC" | "EURC";
   transferId?: string;
   txHash?: string;
@@ -96,7 +97,9 @@ export async function searchUserTransfers(params: {
         : {}),
     },
     include: { senderWallet: true, recipientWallet: true },
-    orderBy: { createdAt: "desc" },
+    orderBy: params.latestSettlement
+      ? [{ settledAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }, { id: "desc" }]
+      : [{ createdAt: "desc" }, { id: "desc" }],
     take: Math.min(Math.max(params.limit ?? 20, 1), 50),
   });
 
@@ -131,6 +134,7 @@ export async function getLastSettledTransfer(
     states: SETTLED_STATES,
     ...range,
     limit: 1,
+    latestSettlement: true,
   });
   return transfer ?? null;
 }

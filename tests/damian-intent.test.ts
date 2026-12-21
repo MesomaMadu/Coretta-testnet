@@ -531,7 +531,7 @@ test("Damian preserves explicit batch bridges and same-network send wording", ()
 });
 
 test("follow-ups can revise the amount and then split the unfinished quote across two recipients", () => {
-  const first = parseUserIntent(`Swap 5 USDC to EURC and send 4 EURC to ${batchAddresses[0]}, ${batchAddresses[1]}`);
+  const first = parseUserIntent(`Swap 5 USDC to EURC and send 4 EURC each to ${batchAddresses[0]}, ${batchAddresses[1]}`);
   assert.equal(first.ok, true);
   if (!first.ok) return;
   const revised = parseUserIntent("swap 6 usdc to eurc and proceed", first.preview);
